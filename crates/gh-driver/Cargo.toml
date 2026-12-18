@@ -1,0 +1,13 @@
+[package]
+name = "gh-driver"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "geheimnis"
+path = "src/main.rs"
+
+[dependencies]
+gh-pass = { path = "../gh-pass" }
+gh-cts = { path = "../gh-cts" }
+gh-rule110 = { path = "../gh-rule110" }

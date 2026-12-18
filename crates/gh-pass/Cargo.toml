@@ -1,0 +1,6 @@
+[package]
+name = "gh-pass"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

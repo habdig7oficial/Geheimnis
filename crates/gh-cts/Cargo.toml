@@ -1,0 +1,7 @@
+[package]
+name = "gh-cts"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gh-pass = { path = "../gh-pass" }
