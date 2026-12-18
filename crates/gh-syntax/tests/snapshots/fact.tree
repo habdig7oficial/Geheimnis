@@ -1,0 +1,51 @@
+defun fact
+  lambda (n)
+    if
+      app
+        var zerop
+        var n
+      int 1
+      app
+        var *
+        var n
+        app
+          var fact
+          app
+            var 1-
+            var n
+defun fact-iter
+  lambda (n acc)
+    if
+      app
+        var zerop
+        var n
+      var acc
+      app
+        var fact-iter
+        app
+          var 1-
+          var n
+        app
+          var *
+          var acc
+          var n
+defun main
+  lambda (n)
+    let
+      a =
+        app
+          var fact
+          var n
+      b =
+        app
+          var fact-iter
+          var n
+          int 1
+      in
+        if
+          app
+            var =
+            var a
+            var b
+          var a
+          quote mismatch

@@ -1,0 +1,4 @@
+# 2-to-1 multiplexer: out = s ? b : a
+input s a b
+out = or (and (not s) a) (and s b)
+output out

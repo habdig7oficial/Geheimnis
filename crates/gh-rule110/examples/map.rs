@@ -1,14 +1,16 @@
 //! Coarse space-time map: '.' = chunk is pure ether (period 14), '#' = activity.
-//! usage: cargo run --release --example map -- <gens> <every> <left> <right> <chunk> [ref|<file.r110>]
-use gh_rule110::{reference, Pattern, Universe};
+//! usage: cargo run --release --example map -- <gens> <every> <left> <right> <chunk> <file.cts|file.r110>
+use gh_rule110::{Pattern, Universe};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let n = |i: usize| args[i].parse::<usize>().unwrap();
     let (gens, every, left, right, chunk) = (n(0) as u64, n(1) as u64, n(2), n(3), n(4));
-    let p = match args.get(5).map(String::as_str) {
-        None | Some("ref") => reference::pattern(),
-        Some(f) => Pattern::from_text(&std::fs::read_to_string(f).unwrap()).unwrap(),
+    let src = std::fs::read_to_string(&args[5]).unwrap();
+    let p = if args[5].ends_with(".cts") {
+        gh_rule110::compile(&gh_cts::Cts::parse(&src).unwrap(), &Default::default()).unwrap()
+    } else {
+        Pattern::from_text(&src).unwrap()
     };
     let mut u = Universe::new(&p, gens, left, right);
     println!("origin at column {}", left / chunk);

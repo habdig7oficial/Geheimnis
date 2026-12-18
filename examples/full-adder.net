@@ -1,0 +1,6 @@
+# One-bit full adder.
+input a b cin
+t = xor a b
+sum = xor t cin
+cout = or (and a b) (and t cin)
+output sum cout

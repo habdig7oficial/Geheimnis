@@ -122,6 +122,51 @@ impl Cts {
         Ok(cts)
     }
 
+    /// Longest run of complete passes through the appendant list in which
+    /// nothing was appended, observed over at most `steps` steps (or until halt).
+    pub fn max_idle_cycles(&self, steps: usize) -> usize {
+        let p = self.appendants.len();
+        let (mut best, mut cur, mut appended) = (0, 0, false);
+        for (k, s) in self.run().take(steps).enumerate() {
+            appended |= s.read && !self.appendants[s.appendant].is_empty();
+            if (k + 1) % p == 0 {
+                if appended {
+                    cur = 0;
+                } else {
+                    cur += 1;
+                    best = best.max(cur);
+                }
+                appended = false;
+            }
+        }
+        best
+    }
+
+    /// Halting in the sense used by Cook's Rule 110 construction: the tape
+    /// empties, or more than `idle_bound` consecutive passes through the
+    /// appendant list append nothing. Returns the step at which that happens
+    /// (within `steps`).
+    pub fn halts_within(&self, steps: usize, idle_bound: usize) -> Option<usize> {
+        let p = self.appendants.len();
+        let (mut idle, mut appended) = (0, false);
+        let mut run = self.run();
+        for k in 0..steps {
+            let s = run.next()?.clone();
+            appended |= s.read && !self.appendants[s.appendant].is_empty();
+            if (k + 1) % p == 0 {
+                idle = if appended { 0 } else { idle + 1 };
+                if idle > idle_bound {
+                    return Some(k + 1);
+                }
+                appended = false;
+            }
+            if run.tape().is_empty() {
+                return Some(k + 1);
+            }
+        }
+        None
+    }
+
     pub fn run(&self) -> Run<'_> {
         Run { cts: self, tape: self.tape.iter().copied().collect(), k: 0 }
     }
@@ -186,6 +231,13 @@ mod tests {
             })
             .collect();
         assert_eq!(tapes, ["011", "11", "1101", "101011", "0101110", "101110"]);
+    }
+
+    #[test]
+    fn idle_cycles() {
+        let c = Cts::from_strs(&["111111", "", "000000", ""], "1").unwrap();
+        assert_eq!(c.max_idle_cycles(200_000), 3);
+        assert_eq!(Cts::from_strs(&["111111"], "1").unwrap().max_idle_cycles(1000), 0);
     }
 
     #[test]

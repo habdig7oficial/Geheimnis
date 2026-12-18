@@ -1,10 +1,18 @@
-//! Rule 110 backend: simulator, glider catalog, and the cyclic tag system
-//! construction of Matthew Cook in the phase coding of Martinez et al.
+//! Rule 110 backend.
+//!
+//! * [`cook`]: Matthew Cook's compiler from a cyclic tag system to a Rule 110
+//!   initial state (Cook 2009, "A Concrete View of Rule 110 Computation").
+//! * [`automaton`], [`pattern`]: a bit-packed simulator for infinite
+//!   `...LLL C RRR...` patterns.
+//! * [`catalog`]: glider phase table (Martinez et al.) and a row parser, used
+//!   for inspecting evolutions.
+//! * [`decode`]: reading results back out of an evolution.
 
 pub mod automaton;
 pub mod catalog;
+pub mod cook;
 pub mod decode;
 pub mod pattern;
-pub mod reference;
 
+pub use cook::{compile, CtsToRule110, Options};
 pub use pattern::{Pattern, Universe};

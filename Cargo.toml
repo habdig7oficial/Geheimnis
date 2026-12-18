@@ -5,3 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+
+# The Rule 110 tests simulate ~10^5 generations; keep them fast.
+[profile.test]
+opt-level = 3

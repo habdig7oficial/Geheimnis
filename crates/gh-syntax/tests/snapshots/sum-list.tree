@@ -1,0 +1,50 @@
+defun range
+  lambda (a b)
+    if
+      app
+        var >
+        var a
+        var b
+      var nil
+      app
+        var cons
+        var a
+        app
+          var range
+          app
+            var 1+
+            var a
+          var b
+defun sum
+  lambda (xs)
+    if
+      app
+        var null
+        var xs
+      int 0
+      app
+        var reduce
+        var +
+        var xs
+defun main
+  lambda (n)
+    let
+      squares =
+        app
+          var mapcar
+          lambda (x)
+            app
+              var *
+              var x
+              var x
+          app
+            var range
+            int 1
+            var n
+      in
+        app
+          var list
+          var squares
+          app
+            var sum
+            var squares

@@ -1,0 +1,81 @@
+defparameter zero
+  lambda (f)
+    lambda (x)
+      var x
+defun succ
+  lambda (n)
+    lambda (f)
+      lambda (x)
+        app
+          var funcall
+          var f
+          app
+            var funcall
+            app
+              var funcall
+              var n
+              var f
+            var x
+defun mul
+  lambda (m n)
+    lambda (f)
+      app
+        var funcall
+        var m
+        app
+          var funcall
+          var n
+          var f
+defun pow
+  lambda (m n)
+    app
+      var funcall
+      var n
+      var m
+defun church
+  lambda (k)
+    if
+      app
+        var zerop
+        var k
+      var zero
+      app
+        var succ
+        app
+          var church
+          app
+            var 1-
+            var k
+defun to-int
+  lambda (n)
+    app
+      var funcall
+      app
+        var funcall
+        var n
+        var 1+
+      int 0
+defun main
+  lambda (a b)
+    app
+      var list
+      app
+        var to-int
+        app
+          var mul
+          app
+            var church
+            var a
+          app
+            var church
+            var b
+      app
+        var to-int
+        app
+          var pow
+          app
+            var church
+            var a
+          app
+            var church
+            var b

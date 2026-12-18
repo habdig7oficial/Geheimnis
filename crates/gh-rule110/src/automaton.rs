@@ -67,6 +67,45 @@ impl Row {
         }
     }
 
+    /// Word `k` of the row shifted right by `j` bits (cell `i + j` lands at bit `i`).
+    fn shifted_word(&self, k: usize, j: usize) -> u64 {
+        let (q, s) = (j / 64, j % 64);
+        let at = |i: usize| self.words.get(i).copied().unwrap_or(0);
+        if s == 0 {
+            at(k + q)
+        } else {
+            (at(k + q) >> s) | (at(k + q + 1) << (64 - s))
+        }
+    }
+
+    /// All positions `i` in `range` where the cells `i .. i + pat.len()` equal
+    /// `pat` (the match must lie entirely inside `range`). Word-parallel.
+    pub fn find_all(&self, pat: &[bool], range: std::ops::Range<usize>) -> Vec<usize> {
+        let mut hits = vec![];
+        if pat.is_empty() || range.len() < pat.len() {
+            return hits;
+        }
+        let last_start = range.end - pat.len();
+        for k in range.start / 64..=last_start / 64 {
+            let mut m = !0u64;
+            for (j, &b) in pat.iter().enumerate() {
+                let w = self.shifted_word(k, j);
+                m &= if b { w } else { !w };
+                if m == 0 {
+                    break;
+                }
+            }
+            while m != 0 {
+                let i = k * 64 + m.trailing_zeros() as usize;
+                m &= m - 1;
+                if i >= range.start && i <= last_start {
+                    hits.push(i);
+                }
+            }
+        }
+        hits
+    }
+
     pub fn step(&self) -> Row {
         let mut out = Row::zeros(0);
         self.step_into(&mut out);
@@ -125,6 +164,21 @@ mod tests {
             row = row.step();
             assert_eq!(row.to_bits(), naive);
         }
+    }
+
+    #[test]
+    fn find_all_matches_naive_search() {
+        let mut x: u64 = 12345;
+        let bits: Vec<bool> = (0..1000)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                x >> 62 != 0
+            })
+            .collect();
+        let row = Row::from_bits(&bits);
+        let pat = bits_from_str("1101");
+        let naive: Vec<usize> = (100..900 - pat.len() + 1).filter(|&i| bits[i..i + 4] == pat[..]).collect();
+        assert_eq!(row.find_all(&pat, 100..900), naive);
     }
 
     #[test]

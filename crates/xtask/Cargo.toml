@@ -1,0 +1,8 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Developer tasks (cargo web: build and launch the browser UI)"
+
+[dependencies]

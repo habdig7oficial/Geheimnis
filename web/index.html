@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geheimnis — Lisp → Game of Life</title>
+<style>
+  :root { color-scheme: dark; --bg:#0d1014; --panel:#161b22; --line:#2a313b; --fg:#d7dde5; --dim:#8b95a3; --acc:#f2d06b; --ok:#6bd68a; --bad:#ef6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; display:grid; grid-template-columns: 340px 1fr; height:100vh; }
+  aside { border-right:1px solid var(--line); padding:14px; overflow:auto; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:16px; margin:0; } h1 small { color:var(--dim); font-weight:normal; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 6px; }
+  textarea { width:100%; height:260px; background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:13px/1.4 ui-monospace, monospace; resize:vertical; }
+  button, select { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--dim); } button.primary { background:var(--acc); color:#1a1a1a; border-color:var(--acc); }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .bit { min-width:52px; font-family:ui-monospace, monospace; }
+  .bit.on { background:#3a3220; border-color:var(--acc); color:var(--acc); }
+  table { border-collapse:collapse; width:100%; font-family:ui-monospace, monospace; }
+  td, th { text-align:left; padding:3px 6px; border-bottom:1px solid var(--line); } th { color:var(--dim); font-weight:normal; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .dim { color:var(--dim); }
+  #err { color:var(--bad); white-space:pre-wrap; font-family:ui-monospace, monospace; font-size:12px; }
+  main { position:relative; overflow:hidden; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; image-rendering:pixelated; cursor:grab; }
+  #hud { position:absolute; left:10px; bottom:10px; background:#0d1014cc; padding:6px 10px; border-radius:6px; font:12px ui-monospace, monospace; color:var(--dim); pointer-events:none; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Geheimnis <small>Lisp / netlist → Game of Life</small></h1>
+  <section>
+    <h2>Program <span class="dim">(Common Lisp or netlist)</span></h2>
+    <textarea id="src" spellcheck="false"></textarea>
+    <div class="row" style="margin-top:6px">
+      <button class="primary" id="compile">Compile</button>
+      <select id="example"></select>
+    </div>
+    <div id="err"></div>
+    <div id="info" class="dim"></div>
+  </section>
+  <section>
+    <h2>Inputs <span class="dim">(click to toggle; restarts)</span></h2>
+    <div class="row" id="inputs"></div>
+  </section>
+  <section>
+    <h2>Simulation</h2>
+    <div class="row">
+      <button id="run">Run</button>
+      <button id="step">+30 gen</button>
+      <button id="reset">Reset</button>
+      <label>speed <select id="speed">
+        <option value="1">1</option><option value="4">4</option><option value="16" selected>16</option>
+        <option value="64">64</option><option value="256">256</option></select> gen/frame</label>
+    </div>
+  </section>
+  <section>
+    <h2>Outputs</h2>
+    <table><thead><tr><th>name</th><th>expected</th><th>simulated</th><th></th></tr></thead><tbody id="outputs"></tbody></table>
+    <p class="dim" id="settle"></p>
+  </section>
+  <section>
+    <h2>Export</h2>
+    <button id="rle">Download .rle (Golly)</button>
+  </section>
+  <p class="dim">Wheel to zoom, drag to pan. Gold boxes mark the output probes: a glider passing through means 1.</p>
+</aside>
+<main>
+  <canvas id="view"></canvas>
+  <div id="hud"></div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

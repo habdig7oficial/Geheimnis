@@ -160,6 +160,15 @@ impl Universe {
         self.row.bits(a..b)
     }
 
+    /// Positions (relative to the centre origin) where `pat` occurs in the exact window.
+    pub fn find(&self, pat: &[bool]) -> Vec<isize> {
+        self.row
+            .find_all(pat, self.exact_range())
+            .into_iter()
+            .map(|i| i as isize - self.origin as isize)
+            .collect()
+    }
+
     pub fn exact_cells(&self) -> Vec<bool> {
         self.row.bits(self.exact_range())
     }
@@ -176,13 +185,13 @@ impl Ir for Pattern {
         self.to_text()
     }
 
-    /// Observation: the bits of the cyclic tag tape read off the evolution
-    /// (see [`crate::decode`]). `fuel` is the number of generations.
+    /// Observation: `[generation]` at which the halting signature appeared, or
+    /// empty if it did not appear within `fuel` generations (see [`crate::decode`]).
     fn interpret(&self, input: &[u64], fuel: u64) -> Result<Observation> {
         if !input.is_empty() {
             return Err(Error::new("rule110", "input must be compiled into the pattern"));
         }
-        crate::decode::read_bits(self, fuel).map(|v| v.into_iter().map(u64::from).collect())
+        crate::decode::observe(self, fuel)
     }
 }
 

@@ -1,0 +1,8 @@
+[package]
+name = "gh-life"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gh-pass = { path = "../gh-pass" }
+gh-netlist = { path = "../gh-netlist" }

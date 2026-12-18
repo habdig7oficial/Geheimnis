@@ -1,0 +1,14 @@
+[package]
+name = "gh-syntax"
+version.workspace = true
+edition.workspace = true
+description = "Source language front end: Lisp syntax (lalrpop grammar), AST, scope checks, diagnostics and a reference interpreter"
+
+[dependencies]
+gh-pass = { path = "../gh-pass" }
+lalrpop-util = { version = "0.23", features = ["lexer", "unicode"] }
+gh-netlist = { path = "../gh-netlist" }
+ariadne = "0.6"
+
+[build-dependencies]
+lalrpop = "0.23"

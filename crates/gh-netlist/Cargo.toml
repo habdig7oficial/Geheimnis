@@ -1,0 +1,7 @@
+[package]
+name = "gh-netlist"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gh-pass = { path = "../gh-pass" }

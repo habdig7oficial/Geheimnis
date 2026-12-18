@@ -1,0 +1,72 @@
+defun full-adder
+  lambda (a b c)
+    app
+      var list
+      app
+        var xor
+        var a
+        var b
+        var c
+      or
+        if
+          var a
+          var b
+          var nil
+        if
+          var c
+          app
+            var xor
+            var a
+            var b
+          var nil
+defun ripple
+  lambda (as bs carry)
+    if
+      app
+        var null
+        var as
+      app
+        var list
+        var carry
+      let
+        r =
+          app
+            var full-adder
+            app
+              var first
+              var as
+            app
+              var first
+              var bs
+            var carry
+        in
+          app
+            var cons
+            app
+              var first
+              var r
+            app
+              var ripple
+              app
+                var rest
+                var as
+              app
+                var rest
+                var bs
+              app
+                var second
+                var r
+defun main
+  declare outputs s0 s1 carry
+  lambda (a0 a1 b0 b1)
+    app
+      var ripple
+      app
+        var list
+        var a0
+        var a1
+      app
+        var list
+        var b0
+        var b1
+      var nil

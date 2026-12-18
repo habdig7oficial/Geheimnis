@@ -1,0 +1,15 @@
+[package]
+name = "gh-web"
+version.workspace = true
+edition.workspace = true
+description = "WebAssembly bindings: compile Lisp programs or netlists to Game of Life and simulate them in the browser"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gh-netlist = { path = "../gh-netlist" }
+gh-life = { path = "../gh-life" }
+gh-syntax = { path = "../gh-syntax" }
+gh-pass = { path = "../gh-pass" }
+wasm-bindgen = "0.2"

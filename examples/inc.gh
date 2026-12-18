@@ -1,2 +1,0 @@
--- increment: the first end-to-end test program (M4)
-let inc = \n -> n + 1 in inc 41

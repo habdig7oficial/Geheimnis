@@ -1,0 +1,5 @@
+[alias]
+# Build the WebAssembly front end and open it in the browser:
+#   cargo web            (port 8000)
+#   cargo web --port 9000 --no-open
+web = "run -q -p xtask -- web"
