@@ -1,7 +1,0 @@
-defun main
-  declare outputs out
-  lambda (sel a b)
-    if
-      var sel
-      var a
-      var b

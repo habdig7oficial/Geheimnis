@@ -28,15 +28,13 @@
 //! (:error "message")
 //! ```
 //!
-//! Programs are Geheimnis Lisp source text, or netlist text (for the circuit
-//! functions; `entry` is then ignored). Input bits are strings of `0`/`1`.
+//! Circuits are netlist text: written by hand, or elaborated from a Lisp
+//! program by the Lisp side (`lisp/elaborate.lisp`, run in the caller's own
+//! Lisp), whose `#@` annotations are read too. Input bits are strings of `0`/`1`.
 //! Panics are caught and reported as errors; nothing unwinds into the caller.
 
-use gh_netlist::{Netlist, Operand};
-use gh_syntax::{Arg, Value};
-use std::collections::HashMap;
+use gh_netlist::{Annotated, Operand};
 use std::ffi::{c_char, CStr, CString};
-use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 // ---- Plumbing -------------------------------------------------------------------
@@ -101,17 +99,9 @@ pub unsafe extern "C" fn gh_free(p: *mut c_char) {
 
 // ---- Programs -----------------------------------------------------------------
 
-/// Source text to a netlist: Lisp (its function `entry`) or netlist text.
-/// Also returns, for Lisp, which function built each signal.
-fn netlist(src: &str, entry: &str) -> Result<(Netlist, HashMap<String, String>), String> {
-    if gh_syntax::looks_like_lisp(src) {
-        let p = gh_syntax::load("program.lisp", src).map_err(|d| d.render(false))?;
-        let entry = if entry.is_empty() { "main" } else { entry };
-        let e = p.to_circuit(entry, gh_syntax::circuit::FUEL).map_err(|d| d.render(false))?;
-        Ok((e.netlist, e.owner))
-    } else {
-        Ok((Netlist::parse(src).map_err(|e| e.to_string())?, HashMap::new()))
-    }
+/// Netlist text (possibly annotated with the defun behind each signal).
+fn netlist(src: &str) -> Result<Annotated, String> {
+    Annotated::parse(src).map_err(|e| e.to_string())
 }
 
 fn bits(s: &str, n: usize, default: bool) -> Result<Vec<bool>, String> {
@@ -140,37 +130,6 @@ fn operand(o: &Operand) -> String {
     }
 }
 
-/// A value of the reference interpreter as Lisp data. Symbols are written
-/// `|NAME|` (read into the caller's data package); functions and circuit
-/// wires become strings.
-fn value(v: &Value) -> String {
-    match v {
-        Value::Int(n) => n.to_string(),
-        Value::T => "t".into(),
-        Value::Nil => "nil".into(),
-        Value::Sym(s) => format!("|{}|", s.to_uppercase().replace(['|', '\\'], "")),
-        Value::Pair(_) => {
-            let mut out = String::from("(");
-            let mut cur = v;
-            let mut first = true;
-            while let Value::Pair(p) = cur {
-                if !first {
-                    out.push(' ');
-                }
-                first = false;
-                out.push_str(&value(&p.0));
-                cur = &p.1;
-            }
-            if !matches!(cur, Value::Nil) {
-                let _ = write!(out, " . {}", value(cur));
-            }
-            out.push(')');
-            out
-        }
-        other => lstr(&other.to_string()),
-    }
-}
-
 // ---- Entry points -------------------------------------------------------------
 
 /// Version of the library.
@@ -179,45 +138,13 @@ pub extern "C" fn gh_version() -> *mut c_char {
     respond(|| Ok(lstr(env!("CARGO_PKG_VERSION"))))
 }
 
-/// How a Lisp program was parsed: `(:ok "tree")`.
-#[no_mangle]
-pub extern "C" fn gh_ast(src: *const c_char) -> *mut c_char {
-    respond(|| {
-        let src = arg(src)?;
-        let p = gh_syntax::load("program.lisp", &src).map_err(|d| d.render(false))?;
-        Ok(lstr(&p.tree()))
-    })
-}
-
-/// Run function `entry` (default `main`) in the reference interpreter.
-/// `args`: whitespace-separated integers, `t` or `nil`.
-#[no_mangle]
-pub extern "C" fn gh_eval(src: *const c_char, entry: *const c_char, args: *const c_char) -> *mut c_char {
-    respond(|| {
-        let (src, entry, args) = (arg(src)?, arg(entry)?, arg(args)?);
-        let args: Vec<Arg> = args.split_whitespace().map(str::parse).collect::<Result<_, _>>()?;
-        let p = gh_syntax::load("program.lisp", &src).map_err(|d| d.render(false))?;
-        let entry = if entry.is_empty() { "main" } else { &entry };
-        let def = p.get(entry).ok_or_else(|| format!("no definition of `{entry}`"))?;
-        let mut m = gh_syntax::eval::Machine::new(&p, 1_000_000_000);
-        let render = |d: gh_syntax::Diagnostic| d.render(&p.file, false);
-        let f = m.eval(&def.value).map_err(render)?;
-        let v = m.apply(f, args.iter().map(|a| match *a {
-            Arg::Int(n) => Value::Int(n),
-            Arg::Bool(true) => Value::T,
-            Arg::Bool(false) => Value::Nil,
-        }).collect(), &def.name.span).map_err(render)?;
-        Ok(value(&v))
-    })
-}
-
-/// Compile to a netlist:
+/// Read a netlist:
 /// `(:inputs ("a" ...) :outputs ("s" ...) :signals (("s" (:xor "a" "b")) ...)
 ///   :functions (("s" . "full-adder") ...) :text "input a b ...")`.
 #[no_mangle]
-pub extern "C" fn gh_netlist(src: *const c_char, entry: *const c_char) -> *mut c_char {
+pub extern "C" fn gh_netlist(src: *const c_char) -> *mut c_char {
     respond(|| {
-        let (n, owner) = netlist(&arg(src)?, &arg(entry)?)?;
+        let Annotated { netlist: n, owner, .. } = netlist(&arg(src)?)?;
         let signals = list(n.defs.iter().map(|(name, o)| format!("({} {})", lstr(name), operand(o))));
         let mut fs: Vec<_> = owner.iter().collect();
         fs.sort();
@@ -235,9 +162,9 @@ pub extern "C" fn gh_netlist(src: *const c_char, entry: *const c_char) -> *mut c
 /// `(:rle "..." :inputs ("a" ...) :input-values (t ...) :outputs (("s" x0 y0 x1 y1) ...)
 ///   :settle n :gadgets n :bounds (x0 y0 x1 y1))`.
 #[no_mangle]
-pub extern "C" fn gh_life(src: *const c_char, entry: *const c_char, inputs: *const c_char) -> *mut c_char {
+pub extern "C" fn gh_life(src: *const c_char, inputs: *const c_char) -> *mut c_char {
     respond(|| {
-        let (n, _) = netlist(&arg(src)?, &arg(entry)?)?;
+        let n = netlist(&arg(src)?)?.netlist;
         let c = gh_life::compile(&n).map_err(|e| e.to_string())?;
         let b = bits(&arg(inputs)?, n.inputs.len(), true)?;
         let r = c.bbox();
@@ -262,9 +189,9 @@ pub extern "C" fn gh_life(src: *const c_char, entry: *const c_char, inputs: *con
 /// Compile to Life, simulate it on the given inputs, and read the outputs:
 /// `(:outputs (t nil ...) :expected (t nil ...) :generations n)`.
 #[no_mangle]
-pub extern "C" fn gh_simulate(src: *const c_char, entry: *const c_char, inputs: *const c_char) -> *mut c_char {
+pub extern "C" fn gh_simulate(src: *const c_char, inputs: *const c_char) -> *mut c_char {
     respond(|| {
-        let (n, _) = netlist(&arg(src)?, &arg(entry)?)?;
+        let n = netlist(&arg(src)?)?.netlist;
         let c = gh_life::compile(&n).map_err(|e| e.to_string())?;
         let b = bits(&arg(inputs)?, n.inputs.len(), true)?;
         let got = c.run(&b);
@@ -277,9 +204,9 @@ pub extern "C" fn gh_simulate(src: *const c_char, entry: *const c_char, inputs: 
 /// `(:ok t :rows (((t nil) (nil t) (nil t)) ...))`, each row being
 /// (inputs simulated expected).
 #[no_mangle]
-pub extern "C" fn gh_check(src: *const c_char, entry: *const c_char) -> *mut c_char {
+pub extern "C" fn gh_check(src: *const c_char) -> *mut c_char {
     respond(|| {
-        let (n, _) = netlist(&arg(src)?, &arg(entry)?)?;
+        let n = netlist(&arg(src)?)?.netlist;
         if n.inputs.len() > 12 {
             return Err(format!("{} inputs: too many combinations to check exhaustively", n.inputs.len()));
         }
@@ -326,36 +253,27 @@ mod tests {
         s
     }
 
-    const ADDER: &str = "(defun main (a b c) (declare (outputs s co)) (list (xor a b c) (or (and a b) (and c (xor a b)))))";
+    const ADDER: &str = "#@ entry main\n#@ functions main\ninput a b c\nt = xor a b\ns = xor t c\n#@ owner s main\nco = or (and a b) (and t c)\noutput s co\n";
 
     #[test]
     fn netlist_and_life() {
-        let r = call(|a| gh_netlist(a[0], a[1]), &[ADDER, ""]);
+        let r = call(|a| gh_netlist(a[0]), &[ADDER]);
         assert!(r.starts_with("(:ok (:inputs (\"a\" \"b\" \"c\") :outputs (\"s\" \"co\")"), "{r}");
-        assert!(r.contains(":xor") && r.contains(":functions ((\"a\" . \"inputs\")"), "{r}");
-        let r = call(|a| gh_life(a[0], a[1], a[2]), &[ADDER, "", "101"]);
+        assert!(r.contains(":xor") && r.contains(":functions ((\"s\" . \"main\"))"), "{r}");
+        let r = call(|a| gh_life(a[0], a[1]), &[ADDER, "101"]);
         assert!(r.contains(":rle \"x = ") && r.contains(":input-values (t nil t)"), "{r}");
-        let r = call(|a| gh_simulate(a[0], a[1], a[2]), &[ADDER, "", "101"]);
+        let r = call(|a| gh_simulate(a[0], a[1]), &[ADDER, "101"]);
         assert!(r.starts_with("(:ok (:outputs (nil t) :expected (nil t)"), "{r}");
-        let r = call(|a| gh_check(a[0], a[1]), &["input a\ny = not a\noutput y", ""]);
+        let r = call(|a| gh_check(a[0]), &["input a\ny = not a\noutput y"]);
         assert_eq!(r, "(:ok (:ok t :rows (((nil) (t) (t)) ((t) (nil) (nil)))))");
     }
 
     #[test]
-    fn eval_returns_lisp_data() {
-        let src = "(defun main (x) (list x 'sym (cons 1 2) #'car))";
-        let r = call(|a| gh_eval(a[0], a[1], a[2]), &[src, "", "nil"]);
-        assert_eq!(r, "(:ok (nil |SYM| (1 . 2) \"#<FUNCTION CAR>\"))");
-        let r = call(|a| gh_eval(a[0], a[1], a[2]), &["(defun f (n) (* n 2)) (defun main () 0)", "f", "21"]);
-        assert_eq!(r, "(:ok 42)");
-    }
-
-    #[test]
     fn errors_are_data_not_crashes() {
-        let r = call(|a| gh_netlist(a[0], a[1]), &["(defun main (a) (+ a 1))", ""]);
-        assert!(r.starts_with("(:error \"Error: `+` needs integers"), "{r}");
+        let r = call(|a| gh_netlist(a[0]), &["input a\ny = frob a\noutput y"]);
+        assert!(r.starts_with("(:error "), "{r}");
         assert_eq!(lstr("say \"hi\" \\ bye"), "\"say \\\"hi\\\" \\\\ bye\"");
-        let r = call(|a| gh_life(a[0], a[1], a[2]), &[ADDER, "", "1"]);
+        let r = call(|a| gh_life(a[0], a[1]), &[ADDER, "1"]);
         assert_eq!(r, "(:error \"the circuit has 3 input(s), got 1 bit(s)\")");
         let r = call(|a| gh_rule110(a[0], 0, a[1]), &["appendants: 1 | 0\ntape: 1", "text"]);
         assert!(r.starts_with("(:error ") && r.contains("6"), "{r}");

@@ -14,7 +14,6 @@ name = "geheimnis"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gh-syntax = { path = "../gh-syntax" }
 gh-netlist = { path = "../gh-netlist" }
 gh-life = { path = "../gh-life" }
 gh-cts = { path = "../gh-cts" }

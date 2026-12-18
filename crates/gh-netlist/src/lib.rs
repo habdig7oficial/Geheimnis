@@ -31,6 +31,9 @@
 //! sub-expressions. Every signal is defined once; cycles are rejected.
 //!
 //! Registers (sequential logic) are not part of this IR yet.
+//!
+//! A netlist elaborated from Lisp also carries comment lines starting `#@`
+//! that say which `defun` built each signal; see [`Annotated`].
 
 use gh_pass::{Error, Ir, Observation, Result};
 use std::collections::{HashMap, HashSet};
@@ -394,9 +397,68 @@ impl Ir for Netlist {
     }
 }
 
+/// Label of the circuit inputs in [`Annotated::owner`].
+pub const INPUTS: &str = "inputs";
+
+/// A netlist elaborated from a Lisp program, with the annotations the Lisp
+/// elaborator (`lisp/elaborate.lisp`) writes as `#@` comment lines:
+/// ```text
+/// #@ entry main               the function compiled
+/// #@ functions main f g       every defun, in source order
+/// #@ owner n1 f               the defun whose code built signal n1 (inputs: `inputs`)
+/// #@ within n1 f main         every defun running when it was built
+/// ```
+/// Plain netlists parse too, with no annotations.
+#[derive(Debug, Clone)]
+pub struct Annotated {
+    pub netlist: Netlist,
+    pub entry: Option<String>,
+    pub functions: Vec<String>,
+    pub owner: HashMap<String, String>,
+    pub within: HashMap<String, Vec<String>>,
+}
+
+impl Annotated {
+    pub fn parse(src: &str) -> Result<Annotated> {
+        let netlist = Netlist::parse(src)?;
+        let mut a = Annotated { netlist, entry: None, functions: vec![], owner: HashMap::new(), within: HashMap::new() };
+        for line in src.lines() {
+            let Some(rest) = line.trim().strip_prefix("#@") else { continue };
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            match words.as_slice() {
+                ["entry", name] => a.entry = Some(name.to_string()),
+                ["functions", names @ ..] => a.functions = names.iter().map(|s| s.to_string()).collect(),
+                ["owner", signal, f] => {
+                    a.owner.insert(signal.to_string(), f.to_string());
+                }
+                ["within", signal, fs @ ..] => {
+                    a.within.insert(signal.to_string(), fs.iter().map(|s| s.to_string()).collect());
+                }
+                _ => return Err(err(format!("bad annotation `{}`", line.trim()))),
+            }
+        }
+        Ok(a)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotations() {
+        let a = Annotated::parse(
+            "#@ entry main\n#@ functions main f\ninput a b\nn1 = and a b\n#@ owner n1 f\n#@ within n1 f main\n#@ owner a inputs\noutput n1\n",
+        )
+        .unwrap();
+        assert_eq!(a.entry.as_deref(), Some("main"));
+        assert_eq!(a.functions, ["main", "f"]);
+        assert_eq!(a.owner["n1"], "f");
+        assert_eq!(a.owner["a"], INPUTS);
+        assert_eq!(a.within["n1"], ["f", "main"]);
+        assert!(Annotated::parse("input a\n#@ bogus\noutput a\n").is_err());
+        assert!(Annotated::parse("input a\noutput a\n").unwrap().functions.is_empty());
+    }
 
     const FULL_ADDER: &str = "input a b cin\nt = xor a b\nsum = xor t cin\ncout = or (and a b) (and t cin)\noutput sum cout\n";
 

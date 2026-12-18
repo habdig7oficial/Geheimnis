@@ -19,9 +19,11 @@
 //! Developer tasks, run through cargo aliases in `.cargo/config.toml`.
 //!
 //! `cargo web [--port N] [--no-open] [--build-only]` builds `crates/gh-web` to
-//! WebAssembly with wasm-pack, serves `web/` on localhost and opens it in the
-//! browser. With `--build-only` it stops after the build, leaving a complete
-//! static site in `web/` (used by the GitHub Pages workflow).
+//! WebAssembly with wasm-pack, and the browser's Lisp (ECL, with
+//! `ecl/build.sh`, when missing or out of date; it needs Emscripten), serves
+//! `web/` on localhost and opens it in the browser. With `--build-only` it
+//! stops after the build, leaving a complete static site in `web/` (used by
+//! the GitHub Pages workflow).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -70,6 +72,7 @@ fn web(args: &[String]) {
     for f in [".gitignore", "package.json", "README.md"] {
         let _ = std::fs::remove_file(root.join("web/pkg").join(f));
     }
+    browser_lisp(&root);
     offer_source(&root);
 
     let dir = root.join("web");
@@ -88,6 +91,31 @@ fn web(args: &[String]) {
         if let Err(e) = serve(stream, &dir) {
             eprintln!("request error: {e}");
         }
+    }
+}
+
+/// The browser's Common Lisp: ECL in WebAssembly (`web/ecl/`, rebuilt by
+/// `ecl/build.sh` when its inputs changed) and the elaborator it loads.
+fn browser_lisp(root: &Path) {
+    std::fs::copy(root.join("lisp/elaborate.lisp"), root.join("web/elaborate.lisp"))
+        .unwrap_or_else(|e| die(&format!("copying lisp/elaborate.lisp: {e}")));
+    let built = |p: &str| std::fs::metadata(root.join(p)).and_then(|m| m.modified()).ok();
+    let wasm = built("web/ecl/geheimnis-ecl.wasm");
+    let stale = match wasm {
+        None => true,
+        Some(w) => ["ecl/geheimnis_ecl.c", "ecl/build.sh"].iter().any(|i| built(i).is_some_and(|t| t > w)),
+    };
+    if !stale {
+        return;
+    }
+    eprintln!("building the browser's Lisp (ECL → WebAssembly) with ecl/build.sh…");
+    let status = Command::new("sh")
+        .current_dir(root)
+        .arg("ecl/build.sh")
+        .status()
+        .unwrap_or_else(|e| die(&format!("could not run ecl/build.sh: {e}")));
+    if !status.success() {
+        die("ecl/build.sh failed: the browser's Lisp needs Emscripten (emcc) on the PATH");
     }
 }
 
@@ -190,6 +218,9 @@ fn mime(path: &str) -> &'static str {
         "gz" => "application/gzip",
         "js" => "text/javascript",
         "wasm" => "application/wasm",
+        "mjs" => "text/javascript",
+        "lisp" => "text/plain; charset=utf-8",
+        "tgz" => "application/gzip",
         "css" => "text/css",
         "json" => "application/json",
         "ts" => "text/plain",

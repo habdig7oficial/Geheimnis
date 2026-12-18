@@ -16,7 +16,7 @@
 ;;;;
 ;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 
-;;;; Programs as Lisp forms -> Geheimnis source text.
+;;;; Programs: forms, source text or files -> source text; and netlists.
 
 (in-package #:geheimnis)
 
@@ -24,79 +24,82 @@
   "The list of top-level FORMS, unevaluated: (program (defun main (a) (not a)))."
   `(quote ,forms))
 
-(defun compile-error (format-control &rest args)
-  (error 'geheimnis-error :message (apply #'format nil format-control args)))
-
-(defun symbol-text (symbol)
-  "The name of SYMBOL as Geheimnis reads it (lower case, no package prefix)."
-  (let ((name (string-downcase (symbol-name symbol))))
-    (when (or (zerop (length name))
-              (notevery (lambda (c) (or (and (alphanumericp c) (< (char-code c) 128))
-                                        (find c "_+-*/<>=!?%&^~$.:")))
-                        name))
-      (compile-error "The symbol ~S cannot be written in Geheimnis source." symbol))
-    name))
-
-(defun list-position (head)
-  "Where a form headed by HEAD has a lambda or binding list, which may be ()."
-  (when (symbolp head)
-    (let ((name (string-downcase (symbol-name head))))
-      (cond ((string= name "defun") 2)
-            ((member name '("lambda" "let" "let*") :test #'string=) 1)))))
-
-(defun write-form (x stream)
-  "Write the form X as Geheimnis source on STREAM."
-  (typecase x
-    (null (write-string "nil" stream))
-    ((eql t) (write-string "t" stream))
-    (integer (format stream "~D" x))
-    (string                             ; docstrings
-     (write-char #\" stream)
-     (loop for c across x
-           do (when (find c "\"\\") (write-char #\\ stream))
-              (write-char c stream))
-     (write-char #\" stream))
-    (keyword (compile-error "Keyword ~S: keywords are not part of the Geheimnis language." x))
-    (symbol (write-string (symbol-text x) stream))
-    (cons
-     (if (and (eq (car x) 'quote) (consp (cdr x)) (null (cddr x)))
-         (progn (write-char #\' stream) (write-form (second x) stream))
-         (progn
-           (write-char #\( stream)
-           (loop with list-at = (list-position (car x))
-                 for tail on x
-                 for i from 0
-                 do (if (and (eql i list-at) (null (car tail)))
-                        (write-string "()" stream)
-                        (write-form (car tail) stream))
-                    (typecase (cdr tail)
-                      (null)
-                      (cons (write-char #\Space stream))
-                      (t (compile-error "Dotted list ~S: only proper lists can be compiled." x))))
-           (write-char #\) stream))))
-    (t (compile-error "~S of type ~S cannot be compiled (use integers, symbols, lists and docstrings)."
-                      x (type-of x)))))
-
 (defun program-forms (program)
   "A single top-level form, or a list of them, as a list of forms."
   (if (and (consp program) (symbolp (car program)))
       (list program)
       program))
 
+(defparameter *reader-symbols*
+  (let ((symbols '()))
+    (labels ((walk (x)
+               (cond ((consp x) (walk (car x)) (walk (cdr x)))
+                     ((and (symbolp x) x (not (member (symbol-name x) '("A" "B" "C") :test #'string=)))
+                      (pushnew x symbols))
+                     #+sbcl ((typep x 'sb-impl::comma) (walk (sb-int:comma-expr x))))))
+      (walk (let ((*package* (find-package '#:geheimnis))) (read-from-string "`(a ,b ,@c)"))))
+    symbols)
+  "Symbols the reader puts in backquoted forms, kept as they are.")
+
+(defun bare-symbols (form package)
+  "FORM with every symbol but keywords (and the reader's own, for backquote)
+replaced by one of the same name in PACKAGE (which uses nothing), so that it
+prints without a package prefix."
+  (cond ((consp form)
+         (cons (bare-symbols (car form) package)
+               (if (cdr form) (bare-symbols (cdr form) package) nil)))
+        ((and (symbolp form) (not (keywordp form)) (not (member form *reader-symbols*)))
+         (intern (symbol-name form) package))
+        #+sbcl ((typep form 'sb-impl::comma)
+                (sb-int:unquote (bare-symbols (sb-int:comma-expr form) package) (sb-int:comma-kind form)))
+        (t form)))
+
 (defun program-source (program)
-  "Geheimnis source text of PROGRAM: a list of forms (or one form), a string, or a pathname."
+  "Source text of PROGRAM: a list of forms (or one form), a string, or a
+pathname. Symbols in forms are taken by name, whatever their package: they
+are read back in the Geheimnis language, so IF means its IF."
   (etypecase program
     (string program)
     (pathname (uiop:read-file-string program))
-    (list (with-output-to-string (s)
-            (dolist (form (program-forms program))
-              (write-form form s)
-              (terpri s))))))
+    (list (let ((package (make-package (symbol-name (gensym "GEHEIMNIS-PRINT")) :use '())))
+            (unwind-protect
+                 (let ((*package* package) (*print-pretty* nil) (*print-readably* nil)
+                       (*print-circle* t) (*print-case* :downcase) (*print-escape* t))
+                   (format nil "~{~S~%~}" (bare-symbols (program-forms program) package)))
+              (delete-package package))))))
+
+(defun lisp-source-p (text)
+  "Does TEXT look like Lisp (its first non-comment character is an open paren)?"
+  (let ((i 0) (n (length text)))
+    (loop
+      (loop while (and (< i n) (member (char text i) '(#\Space #\Tab #\Newline #\Return #\Page)))
+            do (incf i))
+      (cond ((>= i n) (return nil))
+            ((char= (char text i) #\;)
+             (setf i (or (position #\Newline text :start i) n)))
+            ((and (< (1+ i) n) (char= (char text i) #\#) (char= (char text (1+ i)) #\|))
+             (setf i (let ((e (search "|#" text :start2 (+ i 2)))) (if e (+ e 2) n))))
+            (t (return (char= (char text i) #\()))))))
 
 (defun function-name (entry)
   (etypecase entry
     (string entry)
-    (symbol (symbol-text entry))))
+    (symbol (string-downcase (symbol-name entry)))))
+
+(defmacro as-geheimnis-error (&body body)
+  "Run BODY, signalling an error in the program as a GEHEIMNIS-ERROR."
+  `(handler-case (progn ,@body)
+     (geheimnis-error (e) (error e))
+     (error (e) (error 'geheimnis-error :message (princ-to-string e)))))
+
+(defun netlist-text (program entry)
+  "PROGRAM's ENTRY elaborated into an annotated netlist, or PROGRAM itself
+when it is netlist text."
+  (let ((source (program-source program)))
+    (if (lisp-source-p source)
+        (as-geheimnis-error
+          (geheimnis-circuit:elaborate (geheimnis-circuit:read-program source) (function-name entry)))
+        source)))
 
 (defun bit-string (inputs)
   "INPUTS (a list of generalized booleans, a string of 0/1, or NIL for the default) as 0/1."

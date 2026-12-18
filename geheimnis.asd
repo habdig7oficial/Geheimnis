@@ -18,9 +18,12 @@
 
 ;;; Common Lisp interface to the Geheimnis compiler.
 ;;;
-;;; Loading the system builds the compiler (a Rust shared library) with cargo
-;;; and loads it into the Lisp image; set GEHEIMNIS_LIBRARY to use a prebuilt
-;;; library instead. SBCL only for now (the bindings use SB-ALIEN).
+;;; Programs are elaborated into circuits in this Lisp (lisp/elaborate.lisp,
+;;; the same file the command-line tool and the browser run). The back end,
+;;; netlist -> Game of Life and tag system -> Rule 110, is a Rust shared
+;;; library: loading the system builds it with cargo and loads it into the
+;;; image; set GEHEIMNIS_LIBRARY to use a prebuilt one instead. SBCL only for
+;;; now (the bindings use SB-ALIEN).
 ;;;
 ;;;   (asdf:load-asd #p"/path/to/geheimnis-compiler/geheimnis.asd")
 ;;;   (asdf:load-system "geheimnis")
@@ -33,8 +36,8 @@
   :version "0.1.0"
   :pathname "lisp/"
   :serial t
-  :components ((:file "package")
-               (:file "language")
+  :components ((:file "elaborate")
+               (:file "package")
                (:file "ffi")
                (:file "source")
                (:file "api"))

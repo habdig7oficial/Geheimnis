@@ -1,8 +1,9 @@
 # Copyright (C) 2026 Mateus Felipe da Silveira Vieira
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Builds the browser UI (the compiler compiled to WebAssembly) and publishes
-# web/ to GitHub Pages on every push to main.
+# Builds the browser UI (the compiler compiled to WebAssembly, and ECL, the
+# Common Lisp that elaborates programs, compiled with Emscripten) and
+# publishes web/ to GitHub Pages on every push to main.
 #
 # One-time setup on GitHub: Settings → Pages → Build and deployment →
 # Source: "GitHub Actions".
@@ -42,13 +43,37 @@ jobs:
         with:
           tool: wasm-pack
 
-      # Don't publish a compiler whose tests fail.
+      # The browser's Common Lisp: ECL cross-compiled to WebAssembly. The
+      # ECL build (a native ECL plus its wasm libraries) is cached; only the
+      # small shim is relinked when it is restored.
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.5
+          actions-cache-folder: emsdk-cache
+
+      - name: Cache the ECL build
+        uses: actions/cache@v4
+        with:
+          path: target/ecl
+          key: ecl-${{ runner.os }}-${{ hashFiles('ecl/build.sh') }}
+
+      - name: Build ECL for the browser and smoke-test it in Node
+        run: |
+          ecl/build.sh --test
+          # The native ECL it built runs the CLI's Lisp in the tests below.
+          echo "$PWD/target/ecl/host/bin" >> "$GITHUB_PATH"
+
+      # Don't publish a compiler whose tests fail. The front end tests run
+      # on every Lisp installed: ECL (above) and SBCL.
+      - name: Install SBCL
+        run: sudo apt-get install -y --no-install-recommends sbcl
+
       - name: Run tests
         run: cargo test --workspace
 
       - name: Test the Common Lisp library (SBCL)
         run: |
-          sudo apt-get install -y --no-install-recommends sbcl
           sbcl --non-interactive --eval '(require :asdf)' \
                --eval '(asdf:load-asd (truename "geheimnis.asd"))' \
                --eval '(asdf:test-system "geheimnis")'

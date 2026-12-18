@@ -16,7 +16,8 @@
 ;;;;
 ;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 
-;;;; Loading the compiler (a Rust shared library) and calling it.
+;;;; Loading the circuit back end (a Rust shared library) and calling it:
+;;;; netlists in, Game of Life patterns out (and Rule 110 from tag systems).
 ;;;; Every foreign function returns a string holding one Lisp form:
 ;;;; (:ok data) or (:error "message").
 
@@ -28,7 +29,7 @@
 (define-condition geheimnis-error (error)
   ((message :initarg :message :reader geheimnis-error-message))
   (:report (lambda (c s) (write-string (geheimnis-error-message c) s)))
-  (:documentation "The compiler rejected a program; the message points into the source."))
+  (:documentation "The compiler rejected a program."))
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defvar *root* (asdf:system-source-directory "geheimnis")
@@ -77,12 +78,10 @@ target/release, built (or brought up to date) first unless BUILD is NIL."
 
 (sb-alien:define-alien-routine ("gh_free" %free) sb-alien:void (p (* char)))
 (define-compiler-function %version "gh_version")
-(define-compiler-function %ast "gh_ast" src)
-(define-compiler-function %eval "gh_eval" src entry args)
-(define-compiler-function %netlist "gh_netlist" src entry)
-(define-compiler-function %life "gh_life" src entry inputs)
-(define-compiler-function %simulate "gh_simulate" src entry inputs)
-(define-compiler-function %check "gh_check" src entry)
+(define-compiler-function %netlist "gh_netlist" netlist)
+(define-compiler-function %life "gh_life" netlist inputs)
+(define-compiler-function %simulate "gh_simulate" netlist inputs)
+(define-compiler-function %check "gh_check" netlist)
 (define-compiler-function %rule110 "gh_rule110" cts (idle sb-alien:unsigned-int) format)
 
 (defun answer (pointer)

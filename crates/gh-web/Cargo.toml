@@ -14,6 +14,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 gh-netlist = { path = "../gh-netlist" }
 gh-life = { path = "../gh-life" }
-gh-syntax = { path = "../gh-syntax" }
 gh-pass = { path = "../gh-pass" }
 wasm-bindgen = "0.2"
+
+[dev-dependencies]
+gh-lisp = { path = "../gh-lisp" }

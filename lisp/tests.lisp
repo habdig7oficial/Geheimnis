@@ -100,14 +100,39 @@
   (is (equal (evaluate (program (defun main (n) (if (< n 2) 1 (* n (main (- n 1))))))
                        '(10))
              3628800))
-  (is (equal (evaluate (program (defun f (x) (cons x '(a 2)))
+  (let ((r (evaluate (program (defun f (x) (cons x '(a 2)))
                               (defun main () (f nil)))
-                     '(t) :entry 'f)
-             '(t geheimnis-data::|A| 2))))
+                     '(t) :entry 'f)))
+    (is (and (eq (first r) t) (string= (symbol-name (second r)) "A") (eql (third r) 2))))
+  (let ((r (evaluate (program (defun main () (list 'sym (make-list 2 :initial-element #\x)))) '())))
+    (is (equal (symbol-name (first r)) "SYM"))
+    (is (equal (second r) '(#\x #\x)))))
 
-(deftest source-text
-  (is (string= (program-source (program (defun main () "doc \"q\"" (let () (f '(a nil))))))
-               (format nil "(defun main () \"doc \\\"q\\\"\" (let () (f '(a nil))))~%"))))
+(deftest real-common-lisp
+  ;; Standard CL builds circuits: make-list, loop, keywords, labels, macros.
+  (let ((p (program
+             (defmacro both (a b) `(and ,a ,b))
+             (defun parity (bits &key (initial nil))
+               (reduce #'xor bits :initial-value initial))
+             (defun main (a b c d)
+               (declare (outputs par all some2))
+               (let ((bits (list a b c d)))
+                 (labels ((count-pairs (xs)
+                            (loop for (x y) on xs while y collect (both x y))))
+                   (list (parity bits)
+                         (every #'identity bits)
+                         (some #'identity (count-pairs bits)))))))))
+    (multiple-value-bind (ok rows) (check p)
+      (is ok)
+      (dolist (row rows)
+        (destructuring-bind (in got want) row
+          (declare (ignore got))
+          (let ((ones (count t in)))
+            (is (equal (first want) (oddp ones)) (format nil "parity ~S" in))
+            (is (equal (second want) (= ones 4)) (format nil "every ~S" in))))))
+    (is (equal (getf (compile-netlist (program (defun main (a) (make-list 3 :initial-element (not a)))))
+                     :outputs)
+               '("out0" "out1" "out2")))))
 
 (deftest gates
   (is (eq (xor t nil t) nil))
@@ -121,10 +146,11 @@
   (flet ((fails (thunk text)
            (handler-case (progn (funcall thunk) nil)
              (geheimnis-error (e) (search text (geheimnis-error-message e))))))
-    (is (fails (lambda () (compile-netlist (program (defun main (a) (frob a))))) "frob"))
+    (is (fails (lambda () (compile-netlist (program (defun main (a) (frob a))))) "FROB"))
     (is (fails (lambda () (simulate *full-adder* '(t))) "3 input"))
-    (is (fails (lambda () (compile-netlist (program (defun main (a) :key)))) "Keyword"))
-    (is (fails (lambda () (compile-netlist (program (defun main (a) #\a)))) "cannot be compiled"))))
+    (is (fails (lambda () (compile-netlist (program (defun main (a) (if a 1 2))))) "cannot be combined"))
+    (is (fails (lambda () (compile-netlist (program (defun main (a) a)) :entry 'nope)) "no DEFUN"))
+    (is (fails (lambda () (compile-netlist "(defun main (a) (car a")) "not closed"))))
 
 (deftest rule110
   (let ((cts (asdf:system-relative-pathname "geheimnis" "examples/cook-chaotic.cts")))

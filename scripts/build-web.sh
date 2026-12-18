@@ -17,9 +17,13 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Build the WebAssembly front end into web/pkg, then serve web/ with any static server:
+# Build the WebAssembly front end into web/pkg and the browser's Common Lisp
+# (ECL, via ecl/build.sh; needs Emscripten) into web/ecl, then serve web/ with
+# any static server (`cargo web` does all of this and more):
 #   scripts/build-web.sh && python3 -m http.server -d web 8000
 set -e
 cd "$(dirname "$0")/.."
 wasm-pack build crates/gh-web --target web --release --out-dir ../../web/pkg
 rm -f web/pkg/.gitignore web/pkg/package.json web/pkg/README.md
+cp lisp/elaborate.lisp web/elaborate.lisp
+[ -f web/ecl/geheimnis-ecl.wasm ] || ecl/build.sh

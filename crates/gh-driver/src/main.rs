@@ -23,18 +23,21 @@
 //!                        [--inputs <bits>] [-o <out>]
 //! geheimnis cts-run <file.cts> [steps]
 //! geheimnis r110-halt <file.cts> <generations> [--idle <n>]
-//! geheimnis life-check <file.net|file.lisp>
-//! geheimnis run <file.lisp> [inputs...] [--fuel <n>]
+//! geheimnis life-check <file.net|file.lisp> [--entry <fn>]
+//! geheimnis run <file.lisp> [args...] [--entry <fn>]
 //! ```
 //!
-//! Wired up so far: `.lisp` source with `--target ast|netlist|life`, `.cts` input with
+//! `.lisp` programs are Common Lisp, run by an installed ECL or SBCL (see
+//! `gh-lisp`); `--entry` picks the function compiled (default `main`).
+//!
+//! Wired up so far: `.lisp` source with `--target netlist|life`, `.cts` input with
 //! `--target cts|rule110`, and `.net` (netlist) input with `--target netlist|life`. Other targets land with their
 //! backends (see the plan's milestones).
 
 use gh_pass::{run_checked, Ctx, Ir};
 use std::process::ExitCode;
 
-const TARGETS: &[&str] = &["ast", "core", "machine", "tm", "tag", "cts", "rule110", "netlist", "life"];
+const TARGETS: &[&str] = &["core", "machine", "tm", "tag", "cts", "rule110", "netlist", "life"];
 
 #[derive(Debug)]
 struct Args {
@@ -44,6 +47,7 @@ struct Args {
     rle: bool,
     idle: usize,
     inputs: Option<String>,
+    entry: String,
     out: Option<String>,
 }
 
@@ -57,6 +61,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut target = "rule110".to_string();
     let mut emit_ir = Vec::new();
     let (mut rle, mut idle, mut out, mut inputs) = (false, 0, None, None);
+    let mut entry = "main".to_string();
     while let Some(a) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or(format!("{flag} needs a value"));
         if a == "--target" {
@@ -71,6 +76,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             idle = value("--idle")?.parse().map_err(|e| format!("--idle: {e}"))?;
         } else if a == "--inputs" {
             inputs = Some(value("--inputs")?);
+        } else if a == "--entry" {
+            entry = value("--entry")?;
         } else if a == "-o" {
             out = Some(value("-o")?);
         } else if a.starts_with('-') {
@@ -84,16 +91,18 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if !TARGETS.contains(&target.as_str()) {
         return Err(format!("unknown target {target}; expected one of {}", TARGETS.join(", ")));
     }
-    Ok(Args { file: file.ok_or_else(usage)?, target, emit_ir, rle, idle, inputs, out })
+    Ok(Args { file: file.ok_or_else(usage)?, target, emit_ir, rle, idle, inputs, entry, out })
 }
 
 fn usage() -> String {
     format!(
-        "usage: geheimnis build <file> [--target {}] [--emit-ir=<stage>,...] [--rle] [--idle <n>] [--inputs <bits>] [-o <out>]\n\
+        "usage: geheimnis build <file> [--target {}] [--emit-ir=<stage>,...] [--rle] [--idle <n>] [--inputs <bits>] [--entry <fn>] [-o <out>]\n\
          \x20      geheimnis cts-run <file.cts> [steps]\n\
          \x20      geheimnis r110-halt <file.cts> <generations> [--idle <n>]\n\
-         \x20      geheimnis life-check <file.net|file.lisp>\n\
-         \x20      geheimnis run <file.lisp> [inputs...] [--fuel <n>]\n\n\
+         \x20      geheimnis life-check <file.net|file.lisp> [--entry <fn>]\n\
+         \x20      geheimnis run <file.lisp> [args...] [--entry <fn>]\n\n\
+         .lisp programs are Common Lisp, run by ECL or SBCL ($GEHEIMNIS_LISP, else ecl, else sbcl);\n\
+         --entry picks the function to compile or run (default main).\n\n\
          Geheimnis is free software under the GNU AGPL v3 or later, with ABSOLUTELY NO WARRANTY.\n\
          See the LICENSE file that came with its source code.",
         TARGETS.join("|")
@@ -158,20 +167,53 @@ fn write_output(out: Option<String>, output: String) -> Result<(), String> {
     }
 }
 
-/// Compile a Lisp program to a netlist, rendering errors against the source.
-fn lisp_netlist(p: &gh_syntax::Program) -> Result<gh_netlist::Netlist, String> {
-    use std::io::IsTerminal;
-    p.to_netlist(gh_syntax::circuit::FUEL).map_err(|d| d.render(std::io::stderr().is_terminal()))
+/// Compile function `entry` of a Lisp program to a netlist.
+fn lisp_netlist(file: &str, entry: &str) -> Result<gh_netlist::Netlist, String> {
+    let src = read_source(file)?;
+    let lisp = gh_lisp::Lisp::find()?;
+    Ok(lisp.netlist(&src, entry).map_err(|e| format!("{file}: {e}"))?.netlist)
 }
 
-/// `geheimnis life-check <file.net|file.lisp>`: compile to Life and compare the
-/// simulated truth table with the netlist interpreter (and, for Lisp, with the
-/// Lisp interpreter run on T/NIL inputs).
+fn read_source(file: &str) -> Result<String, String> {
+    std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))
+}
+
+/// `--entry <fn>` among `argv`, and the other arguments.
+fn take_entry(argv: &[String]) -> Result<(String, Vec<String>), String> {
+    let (mut entry, mut rest) = ("main".to_string(), Vec::new());
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        if a == "--entry" {
+            entry = it.next().ok_or("--entry needs a function name")?.clone();
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Ok((entry, rest))
+}
+
+/// Bits from a printed Lisp value: T, NIL, or a list of them.
+fn printed_bits(v: &str) -> Option<Vec<bool>> {
+    let inner = v.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')')).unwrap_or(v.trim());
+    inner
+        .split_whitespace()
+        .map(|w| match w {
+            "T" => Some(true),
+            "NIL" => Some(false),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `geheimnis life-check <file.net|file.lisp> [--entry <fn>]`: compile to Life
+/// and compare the simulated truth table with the netlist interpreter (and,
+/// for Lisp, with the function run as plain Lisp on T/NIL inputs).
 fn life_check(argv: &[String]) -> Result<(), String> {
-    let file = argv.first().ok_or("usage: geheimnis life-check <file.net|file.lisp>")?;
-    let lisp = if file.ends_with(".lisp") { Some(read_lisp(file)?) } else { None };
+    let (entry, rest) = take_entry(argv)?;
+    let file = rest.first().ok_or("usage: geheimnis life-check <file.net|file.lisp> [--entry <fn>]")?;
+    let lisp = if file.ends_with(".lisp") { Some((gh_lisp::Lisp::find()?, read_source(file)?)) } else { None };
     let n = match &lisp {
-        Some(p) => lisp_netlist(p)?,
+        Some(_) => lisp_netlist(file, &entry)?,
         None => read_netlist(file)?,
     };
     let c = gh_life::compile(&n).map_err(|e| e.to_string())?;
@@ -183,14 +225,18 @@ fn life_check(argv: &[String]) -> Result<(), String> {
     for i in 0..1u64 << k {
         let bits: Vec<bool> = (0..k).map(|j| i >> (k - 1 - j) & 1 == 1).collect();
         let (life, mut want) = (c.run(&bits), n.eval(&bits).map_err(|e| e.to_string())?);
-        if let Some(p) = &lisp {
-            let args: Vec<gh_syntax::Arg> = bits.iter().map(|&b| gh_syntax::Arg::Bool(b)).collect();
-            let v = p.run(&args, gh_syntax::circuit::FUEL).map_err(|d| d.to_string())?;
-            let lisp_bits: Vec<bool> = v.observe()?.iter().map(|&x| x == 1).collect();
-            if lisp_bits != want {
-                println!("netlist disagrees with the Lisp interpreter on {bits:?}");
-                want = lisp_bits;
-                ok = false;
+        // Inputs of a &rest list are passed as extra arguments, which is
+        // what the circuit does too.
+        if let Some((l, src)) = &lisp {
+            let args: Vec<String> = bits.iter().map(|&b| if b { "t" } else { "nil" }.to_string()).collect();
+            let v = l.run(src, &entry, &args)?;
+            match printed_bits(&v) {
+                Some(lisp_bits) if lisp_bits == want => {}
+                _ => {
+                    println!("netlist disagrees with the Lisp run on {bits:?}: {v}");
+                    want = printed_bits(&v).unwrap_or(want);
+                    ok = false;
+                }
             }
         }
         let show = |v: &[bool]| v.iter().map(|&b| if b { '1' } else { '0' }).collect::<String>();
@@ -200,43 +246,22 @@ fn life_check(argv: &[String]) -> Result<(), String> {
     if ok { Ok(()) } else { Err("simulation disagrees with the netlist".into()) }
 }
 
-/// Load a source program, rendering any errors against the source.
-fn read_lisp(file: &str) -> Result<gh_syntax::Program, String> {
-    use std::io::IsTerminal;
-    let src = std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?;
-    gh_syntax::load(file, &src).map_err(|d| d.render(std::io::stderr().is_terminal()))
-}
-
 fn build_lisp(args: Args) -> Result<(), String> {
-    let p = read_lisp(&args.file)?;
-    let output = match args.target.as_str() {
-        "ast" => p.pretty(),
+    match args.target.as_str() {
         "netlist" | "life" => {
-            let n = lisp_netlist(&p)?;
-            return build_netlist(args, n);
+            let n = lisp_netlist(&args.file, &args.entry)?;
+            build_netlist(args, n)
         }
-        t => return Err(format!("target {t} is not implemented yet for .lisp input (use ast, netlist or life)")),
-    };
-    write_output(args.out, output)
+        t => Err(format!("target {t} is not implemented yet for .lisp input (use netlist or life)")),
+    }
 }
 
-/// `geheimnis run <file.lisp> [inputs...] [--fuel n]`: run `main` in the reference interpreter.
+/// `geheimnis run <file.lisp> [args...] [--entry <fn>]`: run a function as plain
+/// Common Lisp; arguments are integers, t or nil.
 fn run_lisp(argv: &[String]) -> Result<(), String> {
-    use std::io::IsTerminal;
-    let usage = "usage: geheimnis run <file.lisp> [inputs...] [--fuel <n>]";
-    let file = argv.first().ok_or(usage)?;
-    let mut fuel = 1_000_000_000u64;
-    let mut inputs = Vec::new();
-    let mut it = argv[1..].iter();
-    while let Some(a) = it.next() {
-        if a == "--fuel" {
-            fuel = it.next().ok_or(usage)?.parse().map_err(|e| format!("--fuel: {e}"))?;
-        } else {
-            inputs.push(a.parse::<gh_syntax::Arg>().map_err(|e| format!("{e}\n{usage}"))?);
-        }
-    }
-    let p = read_lisp(file)?;
-    let v = p.run(&inputs, fuel).map_err(|d| d.render(std::io::stderr().is_terminal()))?;
+    let (entry, rest) = take_entry(argv)?;
+    let file = rest.first().ok_or("usage: geheimnis run <file.lisp> [args...] [--entry <fn>]")?;
+    let v = gh_lisp::Lisp::find()?.run(&read_source(file)?, &entry, &rest[1..]).map_err(|e| format!("{file}: {e}"))?;
     println!("{v}");
     Ok(())
 }
@@ -354,6 +379,15 @@ mod tests {
         assert!(p.rle);
         assert_eq!(p.idle, 3);
         assert_eq!(p.out.as_deref(), Some("y"));
+        assert_eq!(p.entry, "main");
+        assert_eq!(parse_args(&a("build x.lisp --entry any-of")).unwrap().entry, "any-of");
+    }
+
+    #[test]
+    fn reads_printed_bits() {
+        assert_eq!(printed_bits("(T NIL T)"), Some(vec![true, false, true]));
+        assert_eq!(printed_bits("NIL"), Some(vec![false]));
+        assert_eq!(printed_bits("(1 2)"), None);
     }
 
     #[test]

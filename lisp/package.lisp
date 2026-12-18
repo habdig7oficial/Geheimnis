@@ -18,16 +18,19 @@
 
 (defpackage #:geheimnis
   (:use #:cl)
+  (:import-from #:geheimnis-lisp #:outputs #:xor #:nand #:nor #:xnor)
   (:documentation
    "Compile Common Lisp programs to logic circuits in Conway's Game of Life,
 and cyclic tag systems to Rule 110.
 
-A program is a list of top-level forms (DEFUN, DEFPARAMETER, DEFVAR), the
-source text of such forms, or a pathname. Its MAIN function is the entry
-point: MAIN's parameters are the circuit inputs (bits: T or NIL) and its
-result (a bit or a list of bits) the outputs, named with
-(declare (outputs ...)). The same programs also run natively: this package
-exports the gates XOR, NAND, NOR and XNOR and the OUTPUTS declaration.")
+A program is a list of top-level forms (DEFUNs and anything else), the
+source text of such forms, or a pathname: real Common Lisp, read in the
+language package GEHEIMNIS-LISP, where IF, AND, OR, NOT and friends build
+gates when they decide on circuit wires. Its MAIN function (or the one
+named by :ENTRY) is compiled: its parameters are the circuit inputs (bits:
+T or NIL) and its result (a bit or a list of bits) the outputs, named with
+(declare (outputs ...)). The gates XOR, NAND, NOR, XNOR and the OUTPUTS
+declaration are exported here too, so programs also run natively.")
   (:export
    ;; The language, so programs also run natively
    #:outputs #:xor #:nand #:nor #:xnor
@@ -35,7 +38,7 @@ exports the gates XOR, NAND, NOR and XNOR and the OUTPUTS declaration.")
    #:program #:program-source
    ;; Compiler
    #:compile-netlist #:compile-life #:write-rle #:simulate #:check
-   #:evaluate #:parse-tree #:compile-rule110
+   #:evaluate #:compile-rule110
    ;; Errors and the shared library
    #:geheimnis-error #:geheimnis-error-message
    #:load-library #:*library-path* #:library-version))
@@ -43,4 +46,4 @@ exports the gates XOR, NAND, NOR and XNOR and the OUTPUTS declaration.")
 (defpackage #:geheimnis-data
   (:use)
   (:import-from #:cl #:t #:nil)
-  (:documentation "Symbols in values returned by GEHEIMNIS:EVALUATE."))
+  (:documentation "Symbols in answers read from the shared library."))

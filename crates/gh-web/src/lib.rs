@@ -23,7 +23,7 @@
 
 use gh_life::{compile, compile_labeled, part_rect, Grid, LifeCircuit};
 use std::collections::HashMap;
-use gh_netlist::Netlist;
+use gh_netlist::{Annotated, Netlist, INPUTS};
 use wasm_bindgen::prelude::*;
 
 /// Generations a probe stays "on" after a glider passed through it.
@@ -52,39 +52,26 @@ fn bits_to_string(b: &[bool]) -> String {
 
 #[wasm_bindgen]
 impl Session {
-    /// Compile a Lisp program (detected by a leading `(`) or a netlist. All
-    /// inputs start at 1.
+    /// Compile a netlist to Life. A Lisp program reaches here as the netlist
+    /// the browser's Lisp elaborated from it (`web/lisp.js`), whose `#@`
+    /// annotations name the entry function, every `defun`, and the `defun`
+    /// behind each signal. All inputs start at 1.
     #[wasm_bindgen(constructor)]
-    pub fn new(src: &str) -> Result<Session, JsError> {
-        Session::with_entry(src, "main")
+    pub fn new(netlist: &str) -> Result<Session, JsError> {
+        Session::build(netlist).map_err(|e| JsError::new(&e))
     }
 
-    /// Compile one function of a Lisp program on its own: its parameters
-    /// become the inputs (a "local simulation").
-    pub fn with_entry(src: &str, entry: &str) -> Result<Session, JsError> {
-        Session::build(src, entry).map_err(|e| JsError::new(&e))
-    }
-
-    fn build(src: &str, entry: &str) -> Result<Session, String> {
-        let (netlist, functions, circuit, owner, within) = if gh_syntax::looks_like_lisp(src) {
-            let p = gh_syntax::load("program.lisp", src).map_err(|d| d.render(false))?;
-            let functions = p
-                .defs
-                .iter()
-                .filter(|d| d.kind == gh_syntax::DefKind::Defun)
-                .map(|d| d.name.name.clone())
-                .collect();
-            let e = p.to_circuit(entry, gh_syntax::circuit::FUEL).map_err(|d| d.render(false))?;
-            // Tag every gadget with the signal it was placed for.
-            let n = e.netlist;
-            let signals = n.inputs.iter().chain(n.defs.iter().map(|(s, _)| s));
-            let tags: HashMap<String, String> = signals.map(|s| (s.clone(), s.clone())).collect();
-            let c = compile_labeled(&n, &tags).map_err(|e| e.to_string())?;
-            (n, functions, c, e.owner, e.within)
+    fn build(src: &str) -> Result<Session, String> {
+        let a = Annotated::parse(src).map_err(|e| e.to_string())?;
+        let entry = a.entry.unwrap_or_else(|| "main".to_string());
+        let (netlist, functions, owner, within) = (a.netlist, a.functions, a.owner, a.within);
+        let circuit = if functions.is_empty() {
+            compile(&netlist).map_err(|e| e.to_string())?
         } else {
-            let n = Netlist::parse(src).map_err(|e| e.to_string())?;
-            let c = compile(&n).map_err(|e| e.to_string())?;
-            (n, vec![], c, HashMap::new(), HashMap::new())
+            // Tag every gadget with the signal it was placed for.
+            let signals = netlist.inputs.iter().chain(netlist.defs.iter().map(|(s, _)| s));
+            let tags: HashMap<String, String> = signals.map(|s| (s.clone(), s.clone())).collect();
+            compile_labeled(&netlist, &tags).map_err(|e| e.to_string())?
         };
         let mut signal_rects: HashMap<String, Vec<i32>> = HashMap::new();
         for (p, l) in circuit.parts.iter().zip(&circuit.part_labels) {
@@ -96,7 +83,7 @@ impl Session {
         let inputs = vec![true; netlist.inputs.len()];
         let grid = circuit.grid(&inputs);
         let last_seen = vec![None; circuit.probes.len()];
-        Ok(Session { netlist, circuit, inputs, grid, last_seen, functions, entry: entry.to_string(), signal_rects, owner, within })
+        Ok(Session { netlist, circuit, inputs, grid, last_seen, functions, entry, signal_rects, owner, within })
     }
 
     /// Lisp only: the program's `defun` names, in source order.
@@ -104,7 +91,7 @@ impl Session {
         self.functions.clone()
     }
 
-    /// The function being simulated (`main` unless chosen with `with_entry`).
+    /// The function being simulated (`main` unless another was elaborated).
     pub fn entry(&self) -> String {
         self.entry.clone()
     }
@@ -112,7 +99,7 @@ impl Session {
     /// Does signal `s` belong to region `name`? `inclusive`: also count gates
     /// built by functions that `name` called.
     fn in_region(&self, s: &str, name: &str, inclusive: bool) -> bool {
-        if inclusive && name != gh_syntax::circuit::INPUTS {
+        if inclusive && name != INPUTS {
             self.within.get(s).is_some_and(|fs| fs.iter().any(|f| f == name))
         } else {
             self.owner.get(s).is_some_and(|f| f == name)
@@ -123,7 +110,7 @@ impl Session {
     /// input guns.
     pub fn regions(&self, inclusive: bool) -> Vec<String> {
         let mut names: Vec<String> = self.functions.clone();
-        names.push(gh_syntax::circuit::INPUTS.to_string());
+        names.push(INPUTS.to_string());
         names.retain(|n| self.signal_rects.keys().any(|s| self.in_region(s, n, inclusive)));
         names
     }
@@ -272,6 +259,13 @@ impl Session {
 mod tests {
     use super::*;
 
+    /// `entry` of a Lisp program, elaborated by an installed Lisp (as the
+    /// browser's ECL does); None when no Lisp is installed.
+    fn elaborate(src: &str, entry: &str) -> Option<String> {
+        let lisp = gh_lisp::Lisp::find().map_err(|e| eprintln!("skipping: {e}")).ok()?;
+        Some(lisp.serve(&format!("netlist {entry}"), src).unwrap())
+    }
+
     #[test]
     fn session_reads_outputs_like_the_interpreter() {
         let mut s = Session::new("input a b\nx = and a b\ny = or a b\noutput x y").unwrap();
@@ -286,7 +280,8 @@ mod tests {
     #[test]
     fn compiles_lisp_too() {
         let src = "(defun main (a b) (declare (outputs x)) (if a (not b) b))";
-        let mut s = Session::new(src).unwrap();
+        let Some(netlist) = elaborate(src, "main") else { return };
+        let mut s = Session::new(&netlist).unwrap();
         assert_eq!(s.output_names(), ["x"]);
         for bits in ["00", "01", "10", "11"] {
             s.set_inputs(bits).unwrap();
@@ -295,15 +290,15 @@ mod tests {
         }
         // (Error paths build JS objects, so they are only reachable in wasm; the
         // underlying error is checked here.)
-        let p = gh_syntax::load("t", "(defun main (a) (+ a 1))").unwrap();
-        assert!(p.to_netlist(1000).is_err());
+        assert!(Session::build("input a\nx = frob a\noutput x").is_err());
     }
 
     #[test]
     fn regions_and_local_simulation() {
         let src = "(defun half (a b) (declare (outputs s c)) (list (xor a b) (and a b)))
                    (defun main (a b c) (declare (outputs x y)) (let ((h (half a b))) (list (or (first h) c) (second h))))";
-        let s = Session::new(src).unwrap();
+        let Some(netlist) = elaborate(src, "main") else { return };
+        let s = Session::new(&netlist).unwrap();
         assert_eq!(s.functions(), ["half", "main"]);
         assert_eq!(s.regions(false), ["half", "main", "inputs"]);
         assert_eq!(s.regions(true), ["half", "main", "inputs"]);
@@ -314,7 +309,7 @@ mod tests {
         assert_eq!(main_all + inputs, total);
         assert!(s.region_rects("main", false).len() < main_all);
 
-        let mut h = Session::build(src, "half").unwrap();
+        let mut h = Session::build(&elaborate(src, "half").unwrap()).unwrap();
         assert_eq!(h.entry(), "half");
         assert_eq!(h.input_names(), ["a", "b"]);
         for bits in ["00", "01", "10", "11"] {
@@ -322,7 +317,6 @@ mod tests {
             h.step(h.settle() as u32 + 61);
             assert_eq!(h.outputs(), h.expected(), "inputs {bits}");
         }
-        assert!(Session::build(src, "nope").is_err());
     }
 
     #[test]
