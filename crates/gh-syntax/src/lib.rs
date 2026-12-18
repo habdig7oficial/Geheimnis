@@ -219,6 +219,15 @@ mod tests {
     }
 
     #[test]
+    fn empty_bodies_return_nil() {
+        let src = "(defun f ()) (defun h (x) (declare (ignore x)))
+                   (defun main () (let ((a 1))) (let* ((b 2))) (when t)
+                     (list (f) (h 1) ((lambda ())) (let ((a 1)))))";
+        assert_eq!(eval(src, ""), "(NIL NIL NIL NIL)");
+        assert_eq!(eval("(defun main ()\n  (let ((a 1)))\n  nil)", ""), "NIL");
+    }
+
+    #[test]
     fn symbols_are_case_insensitive_and_docstrings_are_kept() {
         assert_eq!(eval("(DEFUN Main (X) \"Doc String\" (* x X))", "4"), "16");
         let p = load("t", "(defun main () \"Keep Me\" 1)").unwrap();
@@ -406,10 +415,10 @@ mod tests {
 
     #[test]
     fn rest_in_a_circuit_function() {
-        // &rest works inside the circuit; only the entry needs fixed inputs.
+        // &rest works inside the circuit, and an entry's &rest list gets two inputs.
         circuit("(defun all (&rest bits) (reduce (lambda (a b) (and a b)) bits)) (defun main (a b c) (all a b c))");
         let p = load("c", "(defun main (&rest bits) (car bits))").unwrap();
-        assert!(p.to_netlist(1000).unwrap_err().to_string().contains("no fixed inputs"));
+        assert_eq!(p.to_netlist(1000).unwrap().inputs, ["bits0", "bits1"]);
     }
 
     // ---- which function built which gate ------------------------------------
@@ -463,6 +472,26 @@ mod tests {
         // A long tail-recursive loop still runs in constant space.
         let src = "(defun lp (n acc) (if (zerop n) acc (lp (1- n) (xor acc t)))) (defun main (a) (and a (lp 100001 nil)))";
         circuit(src);
+    }
+
+    #[test]
+    fn rest_entries_get_two_inputs() {
+        let p = load(
+            "c",
+            "(defun any-of (&rest bits) (reduce (lambda (a b) (or a b)) bits))
+             (defun pick (s &rest xs) (if s (first xs) (second xs)))
+             (defun main (a b) (any-of a b))",
+        )
+        .unwrap();
+        let n = p.to_circuit("any-of", circuit::FUEL).unwrap().netlist;
+        assert_eq!(n.inputs, ["bits0", "bits1"]);
+        for (i, want) in [(0b00, false), (0b01, true), (0b10, true), (0b11, true)] {
+            assert_eq!(n.eval(&[i & 2 != 0, i & 1 != 0]).unwrap(), [want]);
+        }
+        let n = p.to_circuit("pick", circuit::FUEL).unwrap().netlist;
+        assert_eq!(n.inputs, ["s", "xs0", "xs1"]);
+        assert_eq!(n.eval(&[true, true, false]).unwrap(), [true]);
+        assert_eq!(n.eval(&[false, true, false]).unwrap(), [false]);
     }
 
     #[test]

@@ -18,7 +18,8 @@
 
 //! Lisp → netlist: elaborate a program into a combinational circuit.
 //!
-//! `main`'s parameters become circuit inputs (wires). The program runs at
+//! `main`'s parameters become circuit inputs (wires); a `&rest` list gets
+//! [`REST_INPUTS`] of them. The program runs at
 //! compile time: recursion, lists and arithmetic on known values are
 //! evaluated away, while logic on wires builds gates. `main` must return a bit
 //! (T, NIL or a wire) or a list of bits; those are the circuit outputs, named
@@ -42,6 +43,10 @@ fn signal_name(s: &str) -> String {
     }
     out
 }
+
+/// How many inputs a `&rest` parameter of the entry function gets: the
+/// smallest list that still exercises more than one element.
+pub const REST_INPUTS: usize = 2;
 
 /// Label given to the circuit inputs in [`Program::to_circuit`].
 pub const INPUTS: &str = "inputs";
@@ -69,22 +74,19 @@ impl Program {
     pub fn to_circuit(&self, entry: &str, fuel: u64) -> Result<Elaborated, Diagnostics> {
         let wrap = |d: Diagnostic| Diagnostics { file: self.file.clone(), list: vec![d] };
         let main = self.get(entry).ok_or_else(|| wrap(Diagnostic::new(0..0, format!("no definition of `{entry}`"))))?;
-        let params: Vec<&Ident> = match &main.value.kind {
+        // Inputs: one per required and optional parameter, then REST_INPUTS
+        // for a `&rest` list (`bits` becomes `bits0`, `bits1`, ...).
+        let input_names: Vec<String> = match &main.value.kind {
             ExprKind::Lambda(ll, _) => {
-                if let Some(r) = &ll.rest {
-                    return Err(wrap(
-                        Diagnostic::new(r.span.clone(), format!("`{entry}` takes `&rest` arguments, so its circuit has no fixed inputs"))
-                            .with_label("here")
-                            .with_note("a circuit needs one input per parameter: list them explicitly"),
-                    ));
-                }
-                ll.required.iter().chain(ll.optional.iter().map(|(x, _)| x)).collect()
+                let fixed = ll.required.iter().chain(ll.optional.iter().map(|(x, _)| x));
+                let rest = ll.rest.iter().flat_map(|r| (0..REST_INPUTS).map(move |i| format!("{}{i}", signal_name(&r.name))));
+                fixed.map(|p| signal_name(&p.name)).chain(rest).collect()
             }
             _ => vec![],
         };
 
         let mut m = Machine::new(self, fuel);
-        let inputs: Vec<Value> = (0..params.len()).map(|i| Value::from_bit(m.gates.input(i as u32))).collect();
+        let inputs: Vec<Value> = (0..input_names.len()).map(|i| Value::from_bit(m.gates.input(i as u32))).collect();
         let f = m.eval(&main.value).map_err(wrap)?;
         let result = m.apply(f, inputs, &main.name.span).map_err(wrap)?;
 
@@ -102,8 +104,7 @@ impl Program {
             }
         };
 
-        // Names: inputs from the parameters, outputs from the declaration.
-        let input_names: Vec<String> = params.iter().map(|p| signal_name(&p.name)).collect();
+        // Output names from the declaration.
         let output_names: Vec<String> = match main.decl("outputs") {
             Some(d) => {
                 let names: Vec<String> = d.args.iter().map(|a| signal_name(&a.to_string())).collect();

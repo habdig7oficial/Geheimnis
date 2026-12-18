@@ -104,7 +104,8 @@ Declare: Vec<Decl> = "(" "declare" <Decl*> ")";
 Decl: Decl = <l:@L> "(" <name:Ident> <args:Datum*> ")" <r:@R> => Decl { name, args, span: l..r };
 
 // One or more forms, evaluated in order; the last one is the value.
-Body: Expr = <l:@L> <es:Expr+> <r:@R> => progn(es, l..r);
+// Empty bodies are allowed, as in Common Lisp: they return NIL.
+Body: Expr = <l:@L> <es:Expr*> <r:@R> => progn(es, l..r);
 
 // ---- Expressions ------------------------------------------------------------
 
