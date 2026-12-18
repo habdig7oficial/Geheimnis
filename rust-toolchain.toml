@@ -1,0 +1,8 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Build with stable Rust everywhere (locally and on GitHub Actions), so code
+# that only a nightly compiler accepts is caught before deploying.
+[toolchain]
+channel = "stable"
+targets = ["wasm32-unknown-unknown"]

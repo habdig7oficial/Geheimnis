@@ -205,7 +205,7 @@ impl Gates {
 
     /// Value of a bit for concrete input values (for tests).
     pub fn eval(&self, b: Bit, inputs: &[bool]) -> bool {
-        let mut vals = Vec::with_capacity(self.nodes.len());
+        let mut vals: Vec<bool> = Vec::with_capacity(self.nodes.len());
         for g in &self.nodes {
             let v = match *g {
                 Gate::Input(i) => inputs[i as usize],
