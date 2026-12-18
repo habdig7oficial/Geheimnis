@@ -1,0 +1,15 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "gh-fpga"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Host side of the Life computer: runs compiled Game of Life circuits on an FPGA (or its Verilator model)"
+
+[dependencies]
+gh-life = { path = "../gh-life" }
+gh-netlist = { path = "../gh-netlist" }
+# No libudev: port enumeration is not needed, only opening a named port.
+serialport = { version = "4", default-features = false }

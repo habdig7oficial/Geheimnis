@@ -64,6 +64,18 @@ jobs:
           # The native ECL it built runs the CLI's Lisp in the tests below.
           echo "$PWD/target/ecl/host/bin" >> "$GITHUB_PATH"
 
+      # The Life computer (hw/): a Game of Life engine for FPGAs. Its
+      # Verilator model runs the gh-fpga tests below; synthesis for the
+      # ULX3S (ECP5 85F) checks that it still fits.
+      - name: Install Verilator and Yosys
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends verilator yosys
+
+      - name: Build the Life computer's simulation and test its UART
+        run: hw/build.sh sim
+
+      - name: Synthesise the Life computer for the ULX3S
+        run: hw/build.sh synth
+
       # Don't publish a compiler whose tests fail. The front end tests run
       # on every Lisp installed: ECL (above) and SBCL.
       - name: Install SBCL

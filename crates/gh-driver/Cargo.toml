@@ -18,3 +18,4 @@ gh-cts = { path = "../gh-cts" }
 gh-rule110 = { path = "../gh-rule110" }
 gh-netlist = { path = "../gh-netlist" }
 gh-life = { path = "../gh-life" }
+gh-fpga = { path = "../gh-fpga" }

@@ -25,7 +25,12 @@
 //! geheimnis r110-halt <file.cts> <generations> [--idle <n>]
 //! geheimnis life-check <file.net|file.lisp> [--entry <fn>]
 //! geheimnis run <file.lisp> [args...] [--entry <fn>]
+//! geheimnis fpga info|run|check <file.net|file.lisp> [args...] [--entry <fn>] (--port <dev> | --sim)
 //! ```
+//!
+//! `fpga` runs a circuit compiled to Game of Life on the Life computer (see
+//! `gh-fpga` and `hw/`): on the board through its serial port, or on its
+//! Verilator model with `--sim` (built by `hw/build.sh sim`).
 //!
 //! `.lisp` programs are Common Lisp, run by an installed ECL or SBCL (see
 //! `gh-lisp`); `--entry` picks the function compiled (default `main`).
@@ -100,9 +105,14 @@ fn usage() -> String {
          \x20      geheimnis cts-run <file.cts> [steps]\n\
          \x20      geheimnis r110-halt <file.cts> <generations> [--idle <n>]\n\
          \x20      geheimnis life-check <file.net|file.lisp> [--entry <fn>]\n\
-         \x20      geheimnis run <file.lisp> [args...] [--entry <fn>]\n\n\
+         \x20      geheimnis run <file.lisp> [args...] [--entry <fn>]\n\
+         \x20      geheimnis fpga info (--port <dev> | --sim)\n\
+         \x20      geheimnis fpga run <file.net|file.lisp> <t|nil>... [--entry <fn>] (--port <dev> | --sim)\n\
+         \x20      geheimnis fpga check <file.net|file.lisp> [--entry <fn>] (--port <dev> | --sim)\n\n\
          .lisp programs are Common Lisp, run by ECL or SBCL ($GEHEIMNIS_LISP, else ecl, else sbcl);\n\
-         --entry picks the function to compile or run (default main).\n\n\
+         --entry picks the function to compile or run (default main).\n\
+         fpga runs the Game of Life circuit on the Life computer: an FPGA on serial port <dev>,\n\
+         or its simulation (hw/build.sh sim; $GEHEIMNIS_FPGA_SIM names another).\n\n\
          Geheimnis is free software under the GNU AGPL v3 or later, with ABSOLUTELY NO WARRANTY.\n\
          See the LICENSE file that came with its source code.",
         TARGETS.join("|")
@@ -203,6 +213,78 @@ fn printed_bits(v: &str) -> Option<Vec<bool>> {
             _ => None,
         })
         .collect()
+}
+
+/// `geheimnis fpga info|run|check …`: the Life computer.
+fn fpga(argv: &[String]) -> Result<(), String> {
+    const USE: &str = "usage: geheimnis fpga info|run|check [<file.net|file.lisp> [args...]] [--entry <fn>] (--port <dev> | --sim)";
+    let (entry, rest) = take_entry(argv)?;
+    let (mut port, mut sim, mut words) = (None, false, Vec::new());
+    let mut it = rest.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--port" => port = Some(it.next().ok_or("--port needs a serial device")?),
+            "--sim" => sim = true,
+            _ => words.push(a),
+        }
+    }
+    let mut board = match (port, sim) {
+        (Some(p), false) => gh_fpga::Fpga::serial(&p)?,
+        (None, true) => gh_fpga::Fpga::sim(&gh_fpga::default_sim())?,
+        _ => return Err(format!("give the board's --port <dev>, or --sim\n{USE}")),
+    };
+    let (what, file, args) = match words.as_slice() {
+        [w] if w == "info" => {
+            let i = board.info();
+            println!(
+                "Life computer v{}: {} words of grid ({} cells), rows up to {} cells, {} probe entries",
+                i.version,
+                i.mem_words,
+                i.mem_words as u64 * 64,
+                i.max_wpr as u32 * 64,
+                i.max_entries
+            );
+            return Ok(());
+        }
+        [w, file, args @ ..] if w == "run" || w == "check" => (w.as_str(), file, args),
+        _ => return Err(USE.into()),
+    };
+    let n = if file.ends_with(".lisp") { lisp_netlist(file, &entry)? } else { read_netlist(file)? };
+    let c = gh_life::compile(&n).map_err(|e| e.to_string())?;
+    let k = n.inputs.len();
+    let show = |v: &[bool]| v.iter().map(|&b| if b { '1' } else { '0' }).collect::<String>();
+    if what == "run" {
+        if args.len() != k {
+            return Err(format!("{file} takes {k} inputs ({}), not {}", n.inputs.join(" "), args.len()));
+        }
+        let bits = args
+            .iter()
+            .map(|a| match a.to_lowercase().as_str() {
+                "t" | "1" => Ok(true),
+                "nil" | "0" => Ok(false),
+                _ => Err(format!("an input is t or nil (or 1 or 0), not {a}")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let start = std::time::Instant::now();
+        let out = board.run(&c, &bits)?;
+        eprintln!("{} generations in {:.2?}", c.settle + gh_fpga::SAMPLE as u64, start.elapsed());
+        let printed: Vec<&str> = out.iter().map(|&b| if b { "T" } else { "NIL" }).collect();
+        if printed.len() == 1 {
+            println!("{}", printed[0]);
+        } else {
+            println!("({})", printed.join(" "));
+        }
+        return Ok(());
+    }
+    println!("{} -> {}", n.inputs.join(" "), n.outputs.join(" "));
+    let mut ok = true;
+    for i in 0..1u64 << k {
+        let bits: Vec<bool> = (0..k).map(|j| i >> (k - 1 - j) & 1 == 1).collect();
+        let (hw, want) = (board.run(&c, &bits)?, n.eval(&bits).map_err(|e| e.to_string())?);
+        println!("{} -> {} {}", show(&bits), show(&hw), if hw == want { "ok" } else { "MISMATCH" });
+        ok &= hw == want;
+    }
+    if ok { Ok(()) } else { Err("the Life computer disagrees with the netlist".into()) }
 }
 
 /// `geheimnis life-check <file.net|file.lisp> [--entry <fn>]`: compile to Life
@@ -351,6 +433,7 @@ fn main() -> ExitCode {
         Some("r110-halt") => r110_halt(&argv[1..]),
         Some("life-check") => life_check(&argv[1..]),
         Some("run") => run_lisp(&argv[1..]),
+        Some("fpga") => fpga(&argv[1..]),
         _ => parse_args(&argv).and_then(build),
     };
     match result {
