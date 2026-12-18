@@ -1,5 +1,9 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 [alias]
 # Build the WebAssembly front end and open it in the browser:
 #   cargo web            (port 8000)
 #   cargo web --port 9000 --no-open
+#   cargo web --build-only          (just build the static site into web/)
 web = "run -q -p xtask -- web"

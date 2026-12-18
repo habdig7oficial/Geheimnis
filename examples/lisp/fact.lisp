@@ -1,3 +1,6 @@
+;; Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
 ;;;; Factorial, recursive and with an accumulator (a tail call).
 ;; expect: 0 => 1
 ;; expect: 5 => 120

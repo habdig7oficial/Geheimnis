@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # One-bit full adder.
 input a b cin
 t = xor a b

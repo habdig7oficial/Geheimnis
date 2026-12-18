@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Front end of the source language: a Common Lisp subset.
 //!
 //! The syntax is defined entirely in `grammar.lalrpop`; the parser is
@@ -36,7 +54,7 @@ lalrpop_util::lalrpop_mod!(
 );
 
 pub use ast::{Datum, DefKind, Define, Expr, ExprKind, Ident, Program, SourceFile, Span};
-pub use circuit::LispToNetlist;
+pub use circuit::{Elaborated, LispToNetlist};
 pub use diag::{Diagnostic, Diagnostics};
 pub use eval::{run_main, Arg, Value};
 
@@ -356,5 +374,120 @@ mod tests {
         assert!(p.to_netlist(1000).unwrap_err().to_string().contains("2 output name(s) declared"));
         let p = load("c.lisp", "(defun main (a) 5)").unwrap();
         assert!(p.to_netlist(1000).unwrap_err().to_string().contains("must return a bit"));
+    }
+
+    // ---- &optional / &rest and slices ------------------------------------------
+
+    #[test]
+    fn optional_and_rest_parameters() {
+        let src = "(defun f (a &optional (b (* a 10)) c &rest more) (list a b c more))
+                   (defun main () (list (f 1) (f 1 2) (f 1 2 3) (f 1 2 3 4 5)))";
+        assert_eq!(eval(src, ""), "((1 10 NIL NIL) (1 2 NIL NIL) (1 2 3 NIL) (1 2 3 (4 5)))");
+        assert_eq!(eval("(defun sum (&rest xs) (reduce #'+ xs)) (defun main () (sum 1 2 3))", ""), "6");
+        assert_eq!(eval("(defun main () (funcall (lambda (&rest xs) (length xs)) 1 2 3))", ""), "3");
+        let p = load("t", "(defun f (a &optional b) a) (defun main () (f 1 2 3))").unwrap();
+        assert!(p.run(&[], 1000).unwrap_err().to_string().contains("1 to 2 argument(s), got 3"));
+        assert!(errors("(defun f (a &rest) a) (defun main () 1)").contains("`&rest` needs a name"));
+        assert!(errors("(defun f (&key a) a) (defun main () 1)").contains("`&key` is not supported"));
+        assert!(errors("(defun f ((a 1)) a) (defun main () 1)").contains("only allowed after `&optional`"));
+        assert!(errors("(defun f (&optional (a b)) a) (defun main () 1)").contains("unbound variable `b`"));
+    }
+
+    #[test]
+    fn list_slices() {
+        let l = "'(a b c d e)";
+        assert_eq!(eval(&format!("(defun main () (subseq {l} 1 3))"), ""), "(B C)");
+        assert_eq!(eval(&format!("(defun main () (subseq {l} 3))"), ""), "(D E)");
+        assert_eq!(eval(&format!("(defun main () (nthcdr 2 {l}))"), ""), "(C D E)");
+        assert_eq!(eval(&format!("(defun main () (list (last {l}) (butlast {l}) (butlast {l} 3)))"), ""), "((E) (A B C D) (A B))");
+        let p = load("t", "(defun main () (subseq '(1 2) 1 5))").unwrap();
+        assert!(p.run(&[], 1000).unwrap_err().to_string().contains("outside a list of length 2"));
+    }
+
+    #[test]
+    fn rest_in_a_circuit_function() {
+        // &rest works inside the circuit; only the entry needs fixed inputs.
+        circuit("(defun all (&rest bits) (reduce (lambda (a b) (and a b)) bits)) (defun main (a b c) (all a b c))");
+        let p = load("c", "(defun main (&rest bits) (car bits))").unwrap();
+        assert!(p.to_netlist(1000).unwrap_err().to_string().contains("no fixed inputs"));
+    }
+
+    // ---- which function built which gate ------------------------------------
+
+    #[test]
+    fn gates_are_attributed_to_their_function() {
+        let p = load("c", "(defun f (a b) (and a b)) (defun main (a b c) (or (f a b) c))").unwrap();
+        let e = p.to_circuit("main", circuit::FUEL).unwrap();
+        let (n, labels) = (&e.netlist, &e.owner);
+        let label_of = |op: gh_netlist::Op| {
+            let (name, _) = n.defs.iter().find(|(_, e)| matches!(e, gh_netlist::Operand::Expr(o, _) if *o == op)).unwrap();
+            labels[name].clone()
+        };
+        assert_eq!(label_of(gh_netlist::Op::And), "f");
+        assert_eq!(label_of(gh_netlist::Op::Or), "main");
+        assert_eq!(labels["a"], circuit::INPUTS);
+    }
+
+    #[test]
+    fn inclusive_regions_follow_the_call_chain() {
+        // main -> outer -> (non-tail) inner: inner's gate is within all three.
+        let p = load(
+            "c",
+            "(defun inner (a b) (xor a b))
+             (defun outer (a b c) (and (inner a b) c))
+             (defun unused (a) (not a))
+             (defun main (a b c) (outer a b c))",
+        )
+        .unwrap();
+        let e = p.to_circuit("main", circuit::FUEL).unwrap();
+        let xor = e.netlist.defs.iter().find(|(_, o)| matches!(o, gh_netlist::Operand::Expr(gh_netlist::Op::Xor, _))).unwrap();
+        let mut w = e.within[&xor.0].clone();
+        w.sort();
+        assert_eq!(w, ["inner", "main", "outer"]);
+        assert_eq!(e.owner[&xor.0], "inner");
+        assert!(e.within.values().all(|fs| fs.iter().any(|f| f == "main") && !fs.iter().any(|f| f == "unused")));
+    }
+
+    #[test]
+    fn tail_callers_contain_their_callees() {
+        // `wrap` tail-calls `inner` (directly and through apply): its region has inner's gate.
+        for call in ["(inner a b)", "(apply #'inner (list a b))", "(funcall #'inner a b)"] {
+            let src = format!(
+                "(defun inner (a b) (xor a b)) (defun wrap (a b) {call}) (defun main (a b c) (and (wrap a b) c))"
+            );
+            let e = load("c", &src).unwrap().to_circuit("main", circuit::FUEL).unwrap();
+            let (name, _) = e.netlist.defs.iter().find(|(_, o)| matches!(o, gh_netlist::Operand::Expr(gh_netlist::Op::Xor, _))).unwrap();
+            assert!(e.within[name].iter().any(|f| f == "wrap"), "{call}: {:?}", e.within[name]);
+            assert_eq!(e.owner[name], "inner");
+        }
+        // A long tail-recursive loop still runs in constant space.
+        let src = "(defun lp (n acc) (if (zerop n) acc (lp (1- n) (xor acc t)))) (defun main (a) (and a (lp 100001 nil)))";
+        circuit(src);
+    }
+
+    #[test]
+    fn lambdas_count_for_the_function_that_wrote_them() {
+        let p = load(
+            "c",
+            "(defun g (x y) (funcall (lambda (p q) (xor p q)) x y))
+             (defun main (a b) (mapcar (lambda (z) (and z a)) (list (g a b))))",
+        )
+        .unwrap();
+        let e = p.to_circuit("main", circuit::FUEL).unwrap();
+        let (n, labels) = (&e.netlist, &e.owner);
+        let mut got: Vec<&str> = n.defs.iter().filter_map(|(s, _)| labels.get(s).map(String::as_str)).collect();
+        got.sort();
+        got.dedup();
+        assert_eq!(got, ["g", "main"]);
+    }
+
+    #[test]
+    fn any_function_can_be_compiled_alone() {
+        let src = "(defun full-adder (a b c) (declare (outputs s co)) (list (xor a b c) (or (and a b) (and c (xor a b)))))
+                   (defun main (x y) (first (full-adder x y nil)))";
+        let p = load("c", src).unwrap();
+        let n = p.to_circuit("full-adder", circuit::FUEL).unwrap().netlist;
+        assert_eq!((n.inputs.len(), n.outputs.clone()), (3, vec!["s".to_string(), "co".to_string()]));
+        assert!(p.to_circuit("nope", 1000).is_err());
     }
 }

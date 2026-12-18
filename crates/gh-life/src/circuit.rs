@@ -1,8 +1,27 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! A compiled Life circuit and the netlist -> Life pass.
 
 use crate::cells::Cells;
 use crate::grid::Grid;
-use crate::synth::{build, eater_for_output, part_cells, Dir, Part, Rect, Wire};
+use crate::synth::{build_labeled, eater_for_output, part_cells, Dir, Part, Rect, Wire};
+use std::collections::HashMap;
 use gh_netlist::Netlist;
 use gh_pass::{Ctx, Error, Ir, Observation, Pass, Result};
 
@@ -21,6 +40,10 @@ pub struct LifeCircuit {
     pub probes: Vec<Probe>,
     /// Every intermediate signal, for debugging and visualisation.
     pub wires: Vec<Wire>,
+    /// Label of each part (index into `labels`), from [`compile_labeled`].
+    pub part_labels: Vec<Option<usize>>,
+    /// Distinct labels, in order of first use.
+    pub labels: Vec<String>,
     /// Generations after which every output stream has reached its probe.
     pub settle: u64,
 }
@@ -100,14 +123,44 @@ impl LifeCircuit {
 
 /// Compile a netlist into a Life circuit.
 pub fn compile(n: &Netlist) -> Result<LifeCircuit> {
-    let exprs = n.to_exprs()?;
+    compile_labeled(n, &HashMap::new())
+}
+
+/// Bounding box of a part's cells.
+pub fn part_rect(p: &Part) -> Rect {
+    let (x0, y0, x1, y1) = part_cells(p).bbox().unwrap_or((0, 0, 0, 0));
+    Rect { x0, y0, x1, y1 }
+}
+
+/// Like [`compile`], recording for every part which label it belongs to:
+/// `labels` maps signal names (inputs or defined signals) to a label, e.g. the
+/// source function that computed the signal. A part placed for an unlabelled
+/// intermediate signal takes the label of the nearest labelled signal using it.
+pub fn compile_labeled(n: &Netlist, labels: &HashMap<String, String>) -> Result<LifeCircuit> {
+    let (exprs, signals) = n.signal_exprs()?;
+    let mut label_names: Vec<String> = Vec::new();
+    let mut by_ptr: HashMap<*const gh_netlist::Expr, u32> = HashMap::new();
+    let names = n.inputs.iter().chain(n.defs.iter().map(|(s, _)| s));
+    for sig in names {
+        let (Some(l), Some(e)) = (labels.get(sig), signals.get(sig)) else { continue };
+        let id = match label_names.iter().position(|x| x == l) {
+            Some(i) => i,
+            None => {
+                label_names.push(l.clone());
+                label_names.len() - 1
+            }
+        };
+        by_ptr.entry(std::rc::Rc::as_ptr(e)).or_insert(id as u32);
+    }
+    let label = |e: &gh_netlist::Expr| by_ptr.get(&(e as *const _)).copied();
     let mut parts = vec![];
+    let mut part_labels = vec![];
     let mut probes = vec![];
     let mut wires = vec![];
     let mut next_x = 0i64;
     let mut max_y = 0i64;
     for (name, e) in n.outputs.iter().zip(&exprs) {
-        let built = build(e, Dir::SE);
+        let built = build_labeled(e, Dir::SE, &label);
         // Place each output's circuit to the right of the previous one, tops aligned.
         let (probe_rect, mut placed_parts, rect) = match built {
             Some(b) => {
@@ -116,6 +169,8 @@ pub fn compile(n: &Netlist) -> Result<LifeCircuit> {
                 wires.extend(b.wires.iter().cloned());
                 let mut ps = b.parts.clone();
                 ps.push(eater);
+                part_labels.extend(b.tags.iter().map(|t| t.map(|t| t as usize)));
+                part_labels.push(label(e).map(|t| t as usize));
                 (probe, ps, b.bbox.union_rect(probe).union_rect(eater_rect))
             }
             None => {
@@ -134,7 +189,16 @@ pub fn compile(n: &Netlist) -> Result<LifeCircuit> {
     }
     // Every stream moves down one cell per 4 generations; add start-up slack.
     let settle = 4 * (max_y.max(0) as u64 + 100) + 300;
-    Ok(LifeCircuit { inputs: n.inputs.clone(), outputs: n.outputs.clone(), parts, probes, wires, settle })
+    Ok(LifeCircuit {
+        inputs: n.inputs.clone(),
+        outputs: n.outputs.clone(),
+        parts,
+        probes,
+        wires,
+        part_labels,
+        labels: label_names,
+        settle,
+    })
 }
 
 /// The netlist -> Game of Life lowering as a pipeline pass.

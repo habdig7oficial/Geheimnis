@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Built-in functions (Common Lisp names). They are ordinary names, not
 //! syntax: a program may shadow them with its own definitions.
 
@@ -43,6 +61,10 @@ pub enum Prim {
     Second,
     Third,
     Nth,
+    Nthcdr,
+    Subseq,
+    Last,
+    Butlast,
     Length,
     List,
     Append,
@@ -104,6 +126,10 @@ const TABLE: &[(Prim, &str, usize, Option<usize>)] = &[
     (Second, "second", 1, Some(1)),
     (Third, "third", 1, Some(1)),
     (Nth, "nth", 2, Some(2)),
+    (Nthcdr, "nthcdr", 2, Some(2)),
+    (Subseq, "subseq", 2, Some(3)),
+    (Last, "last", 1, Some(1)),
+    (Butlast, "butlast", 1, Some(2)),
     (Length, "length", 1, Some(1)),
     (List, "list", 0, None),
     (Append, "append", 0, None),

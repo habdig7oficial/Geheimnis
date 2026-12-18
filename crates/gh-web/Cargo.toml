@@ -1,7 +1,11 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 [package]
 name = "gh-web"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "WebAssembly bindings: compile Lisp programs or netlists to Game of Life and simulate them in the browser"
 
 [lib]

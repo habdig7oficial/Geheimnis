@@ -1,3 +1,6 @@
+;; Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
 ;;;; Church numerals: numbers as functions.
 ;; expect: 3 4 => (12 81)
 (defparameter zero (lambda (f) (lambda (x) x)))

@@ -1,3 +1,6 @@
+;; Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
 ;;;; A one-bit full adder. Inputs and outputs are bits: T or NIL.
 ;;;; Runs as Lisp, or compiles to a circuit:
 ;;;;   geheimnis build examples/lisp/full-adder.lisp --target life

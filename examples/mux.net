@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # 2-to-1 multiplexer: out = s ? b : a
 input s a b
 out = or (and (not s) a) (and s b)

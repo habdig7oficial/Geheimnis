@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Logic gates built while evaluating a program symbolically.
 //!
 //! When a program is compiled to a circuit, `main`'s parameters are unknown
@@ -29,9 +47,65 @@ pub enum Bit {
 pub struct Gates {
     pub nodes: Vec<Gate>,
     index: HashMap<Gate, WireId>,
+    /// For each node, the function that first created it (index into `functions`).
+    pub origin: Vec<Option<u32>>,
+    /// For each node, every function on the call chain when it was created.
+    pub within: Vec<Vec<u32>>,
+    pub functions: Vec<String>,
+    /// Calls in progress, innermost last (mirrors the interpreter's calls).
+    /// A tail call adds its function to the caller's entry instead of a new
+    /// one: the caller's result is the callee's result.
+    chain: Vec<Call>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Call {
+    /// Every function in this run of tail calls.
+    functions: Vec<u32>,
+    /// The one running now.
+    innermost: Option<u32>,
 }
 
 impl Gates {
+    fn intern(&mut self, name: &str) -> u32 {
+        match self.functions.iter().position(|f| f == name) {
+            Some(i) => i as u32,
+            None => {
+                self.functions.push(name.to_string());
+                self.functions.len() as u32 - 1
+            }
+        }
+    }
+
+    /// A call to function `f` starts; a tail call replaces the innermost call.
+    pub fn enter_function(&mut self, f: Option<&str>, tail: bool) {
+        let id = f.map(|n| self.intern(n));
+        match self.chain.last_mut() {
+            Some(top) if tail => {
+                if let Some(i) = id.filter(|i| !top.functions.contains(i)) {
+                    top.functions.push(i);
+                }
+                top.innermost = id;
+            }
+            _ => self.chain.push(Call { functions: id.into_iter().collect(), innermost: id }),
+        }
+    }
+
+    /// The innermost call returned.
+    pub fn leave_function(&mut self) {
+        self.chain.pop();
+    }
+
+    /// The function that created a node, if known.
+    pub fn function_of(&self, w: WireId) -> Option<&str> {
+        self.origin[w as usize].map(|i| self.functions[i as usize].as_str())
+    }
+
+    /// Every function that was being called when a node was created.
+    pub fn functions_within(&self, w: WireId) -> Vec<&str> {
+        self.within[w as usize].iter().map(|&i| self.functions[i as usize].as_str()).collect()
+    }
+
     fn node(&mut self, g: Gate) -> Bit {
         let g = match g {
             Gate::And(a, b) => Gate::And(a.min(b), a.max(b)),
@@ -44,6 +118,11 @@ impl Gates {
         }
         let id = self.nodes.len() as WireId;
         self.nodes.push(g);
+        self.origin.push(self.chain.last().and_then(|c| c.innermost));
+        let mut within: Vec<u32> = self.chain.iter().flat_map(|c| c.functions.iter().copied()).collect();
+        within.sort_unstable();
+        within.dedup();
+        self.within.push(within);
         self.index.insert(g, id);
         Bit::Wire(id)
     }

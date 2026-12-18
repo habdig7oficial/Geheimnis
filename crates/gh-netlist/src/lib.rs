@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Netlist IR: combinational logic circuits.
 //!
 //! Text syntax, one statement per line (`#` starts a comment):
@@ -212,6 +230,13 @@ impl Netlist {
 
     /// Inline everything into one expression per output.
     pub fn to_exprs(&self) -> Result<Vec<Rc<Expr>>> {
+        Ok(self.signal_exprs()?.0)
+    }
+
+    /// Like [`Netlist::to_exprs`], also returning the expression of every
+    /// signal. Expressions are shared: a signal used twice is the same `Rc`,
+    /// so `Rc::as_ptr` identifies the signal a sub-expression came from.
+    pub fn signal_exprs(&self) -> Result<(Vec<Rc<Expr>>, HashMap<String, Rc<Expr>>)> {
         self.verify()?;
         let defs: HashMap<&str, &Operand> = self.defs.iter().map(|(n, e)| (n.as_str(), e)).collect();
         let mut memo: HashMap<String, Rc<Expr>> = HashMap::new();
@@ -253,7 +278,11 @@ impl Netlist {
                 }
             }
         }
-        Ok(self.outputs.iter().map(|o| lower(&Operand::Signal(o.clone()), self, &defs, &mut memo)).collect())
+        for i in &self.inputs {
+            lower(&Operand::Signal(i.clone()), self, &defs, &mut memo);
+        }
+        let outs = self.outputs.iter().map(|o| lower(&Operand::Signal(o.clone()), self, &defs, &mut memo)).collect();
+        Ok((outs, memo))
     }
 
     pub fn eval(&self, inputs: &[bool]) -> Result<Vec<bool>> {

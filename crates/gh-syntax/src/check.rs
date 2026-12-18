@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Static checks after parsing: names are bound, nothing is defined twice,
 //! constants are not rebound, `main` exists, built-ins get the right number of
 //! arguments, and declarations are well formed.
@@ -99,9 +117,17 @@ impl<'a> Checker<'a, '_> {
                 }
             }
             ExprKind::Lambda(ps, body) => {
-                self.binders(ps.iter(), "parameter");
+                self.binders(ps.names(), "parameter");
                 let n = self.scope.len();
-                self.scope.extend(ps.iter().map(|p| p.name.as_str()));
+                self.scope.extend(ps.required.iter().map(|p| p.name.as_str()));
+                // Defaults see the parameters before them.
+                for (x, d) in &ps.optional {
+                    if let Some(d) = d {
+                        self.expr(d);
+                    }
+                    self.scope.push(&x.name);
+                }
+                self.scope.extend(ps.rest.iter().map(|p| p.name.as_str()));
                 self.expr(body);
                 self.scope.truncate(n);
             }

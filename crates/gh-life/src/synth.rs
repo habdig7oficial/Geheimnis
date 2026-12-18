@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Netlist -> Game of Life synthesis with period-30 glider-stream logic.
 //!
 //! A signal is a stream of gliders from a Gosper gun: glider present = 1. All
@@ -275,6 +293,8 @@ fn any_conflict(a: &[Shape], b: &[Shape]) -> bool {
 #[derive(Debug, Clone)]
 pub struct Built {
     pub parts: Vec<Part>,
+    /// For each part, the label of the signal it was placed for (see [`build_labeled`]).
+    pub tags: Vec<Option<u32>>,
     shapes: Vec<Shape>,
     /// Every intermediate signal: the expression it carries and where to see it.
     pub wires: Vec<Wire>,
@@ -291,6 +311,7 @@ impl Built {
         let da = self.dir.along((tx, ty));
         Built {
             parts: self.parts.iter().map(|p| p.shift(tx, ty, dtau)).collect(),
+            tags: self.tags.clone(),
             shapes: self
                 .shapes
                 .iter()
@@ -328,7 +349,7 @@ impl Built {
             Dir::SE => Rect::new(-2, -2, 40, 24),
             Dir::SW => Rect::new(-40, -2, 2, 24),
         };
-        let mut b = Built { parts: vec![Part::Gun { dir, x: 0, y: 0, tau: 0 }], shapes: vec![], wires: vec![], dir, v: 0, theta: 0, port: 53, bbox };
+        let mut b = Built { parts: vec![Part::Gun { dir, x: 0, y: 0, tau: 0 }], tags: vec![None], shapes: vec![], wires: vec![], dir, v: 0, theta: 0, port: 53, bbox };
         b.shapes = vec![Shape::Rect(bbox), Shape::Seg(b.out_seg(45, 53))];
         b
     }
@@ -339,6 +360,7 @@ impl Built {
         let (x, y) = eater_for(dir, 0, 74);
         let r = eater_rect(dir, (x, y));
         b.parts.push(Part::Switch { input, dir, x, y });
+        b.tags.push(None);
         b.bbox = b.bbox.union(r);
         b.port = 90;
         b.shapes = vec![Shape::Rect(b.bbox), Shape::Seg(b.out_seg(45, 90))];
@@ -427,6 +449,9 @@ fn inh(x: Built, y: Built) -> Built {
             let mut parts = x.parts.clone();
             parts.extend(y2.parts.iter().cloned());
             parts.push(Part::Eater { dir: e, x: eater.0, y: eater.1 });
+            let mut tags = x.tags.clone();
+            tags.extend(y2.tags.iter().copied());
+            tags.push(None);
             let mut shapes = x.shapes.clone();
             shapes.extend(y2.shapes.iter().copied());
             let mut wires = x.wires.clone();
@@ -436,7 +461,7 @@ fn inh(x: Built, y: Built) -> Built {
                 Shape::Rect(r) => b.union(*r),
                 Shape::Seg(g) => b.union(g.bbox()),
             });
-            return Built { parts, shapes, wires, dir: d, v: x.v, theta: x.theta, port: a_p + 24, bbox };
+            return Built { parts, tags, shapes, wires, dir: d, v: x.v, theta: x.theta, port: a_p + 24, bbox };
         }
     }
     panic!("could not place a crossing");
@@ -452,13 +477,26 @@ pub struct Wire {
 /// Build `e` with its output stream travelling in direction `d`; `None` means
 /// the signal is constantly 0 (no stream at all).
 pub fn build(e: &Expr, d: Dir) -> Option<Built> {
-    let mut b = build_node(e, d)?;
+    build_labeled(e, d, &|_| None)
+}
+
+/// Like [`build`], tagging parts: `label(e)` names the signal `e` carries (or
+/// `None` for an intermediate expression). Each part is tagged with the
+/// innermost labelled expression it was placed for.
+pub fn build_labeled(e: &Expr, d: Dir, label: &dyn Fn(&Expr) -> Option<u32>) -> Option<Built> {
+    let mut b = build_node(e, d, label)?;
+    if let Some(l) = label(e) {
+        for t in b.tags.iter_mut().filter(|t| t.is_none()) {
+            *t = Some(l);
+        }
+    }
     let rect = b.port_rect();
     b.wires.push(Wire { expr: e.clone(), rect });
     Some(b)
 }
 
-fn build_node(e: &Expr, d: Dir) -> Option<Built> {
+fn build_node(e: &Expr, d: Dir, label: &dyn Fn(&Expr) -> Option<u32>) -> Option<Built> {
+    let build = |e: &Expr, d: Dir| build_labeled(e, d, label);
     use std::rc::Rc;
     let not = |a: &Rc<Expr>| Rc::new(Expr::Not(a.clone()));
     match e {

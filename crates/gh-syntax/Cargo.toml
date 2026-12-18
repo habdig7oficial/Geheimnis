@@ -1,7 +1,11 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 [package]
 name = "gh-syntax"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Source language front end: Lisp syntax (lalrpop grammar), AST, scope checks, diagnostics and a reference interpreter"
 
 [dependencies]

@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Reference interpreter: Common Lisp semantics (call-by-value, lexical scope,
 //! `nil` is false and the empty list, everything else is true), with proper
 //! tail calls. It is a CEK-style machine with an explicit continuation stack,
@@ -12,7 +30,7 @@ use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::gates::{Bit, Gates, WireId};
 use crate::prim::{Prim, NIL, T};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
@@ -33,9 +51,14 @@ pub enum Value<'a> {
 }
 
 pub struct Closure<'a> {
-    params: &'a [Ident],
+    params: &'a LambdaList,
     body: &'a Expr,
     env: Env<'a>,
+    /// The `defun` this lambda is (if any).
+    name: Option<&'a str>,
+    /// The `defun` whose code this lambda belongs to: gates it creates are
+    /// attributed to that function.
+    owner: Option<&'a str>,
 }
 
 type Env<'a> = Option<Rc<Frame<'a>>>;
@@ -79,7 +102,10 @@ impl fmt::Display for Value<'_> {
                 }
                 f.write_str(")")
             }
-            Value::Closure(c) => write!(f, "#<FUNCTION LAMBDA/{}>", c.params.len()),
+            Value::Closure(c) => match c.name {
+                Some(n) => write!(f, "#<FUNCTION {}>", n.to_uppercase()),
+                None => write!(f, "#<FUNCTION (LAMBDA {})>", c.params.to_string().to_uppercase()),
+            },
             Value::Prim(p) => write!(f, "#<FUNCTION {}>", p.name().to_uppercase()),
             Value::Wire(w) => write!(f, "#<WIRE {w}>"),
         }
@@ -189,6 +215,10 @@ enum Kont<'a> {
     /// Computing a global's value; cache it when done.
     Global(&'a str),
     Mapcar { f: Value<'a>, rest: Value<'a>, acc: Vec<Value<'a>>, span: Span },
+    /// Evaluating the default of optional parameter `idx` of `clo`.
+    Optional { clo: Rc<Closure<'a>>, idx: usize, remaining: VecDeque<Value<'a>>, env: Env<'a> },
+    /// Restore the current function when the call below returns.
+    Restore(Option<&'a str>),
     Reduce { f: Value<'a>, rest: Value<'a>, span: Span },
 }
 
@@ -200,6 +230,10 @@ enum State<'a> {
 pub struct Machine<'a> {
     globals: HashMap<&'a str, &'a Expr>,
     cache: HashMap<&'a str, Value<'a>>,
+    /// `defun` lambdas, by address, to their names.
+    defuns: HashMap<*const Expr, &'a str>,
+    /// The function whose code is running.
+    current: Option<&'a str>,
     fuel: u64,
     /// Gates created so far (empty unless some value is a wire).
     pub gates: Gates,
@@ -208,7 +242,55 @@ pub struct Machine<'a> {
 impl<'a> Machine<'a> {
     pub fn new(p: &'a Program, fuel: u64) -> Self {
         let globals = p.defs.iter().map(|d| (d.name.name.as_str(), &d.value)).collect();
-        Machine { globals, cache: HashMap::new(), fuel, gates: Gates::default() }
+        let defuns = p
+            .defs
+            .iter()
+            .filter(|d| d.kind == DefKind::Defun)
+            .map(|d| (&d.value as *const Expr, d.name.name.as_str()))
+            .collect();
+        Machine { globals, cache: HashMap::new(), defuns, current: None, fuel, gates: Gates::default() }
+    }
+
+    /// Switch the current function, arranging to switch back when the call returns.
+    fn switch_to(&mut self, f: Option<&'a str>, stack: &mut Vec<Kont<'a>>) {
+        if f == self.current {
+            return;
+        }
+        // In a tail call the frame below already restores the caller's caller.
+        let tail = matches!(stack.last(), Some(Kont::Restore(_)));
+        if !tail {
+            stack.push(Kont::Restore(self.current));
+        }
+        self.current = f;
+        self.gates.enter_function(f, tail);
+    }
+
+    /// Bind optional and rest parameters, then run the body.
+    fn bind_optional(
+        &mut self,
+        clo: Rc<Closure<'a>>,
+        mut env: Env<'a>,
+        mut remaining: VecDeque<Value<'a>>,
+        mut idx: usize,
+        stack: &mut Vec<Kont<'a>>,
+    ) -> State<'a> {
+        let ll = clo.params;
+        while idx < ll.optional.len() {
+            let (x, default) = &ll.optional[idx];
+            if let Some(v) = remaining.pop_front() {
+                env = bind(env, &x.name, v);
+            } else if let Some(d) = default {
+                stack.push(Kont::Optional { clo: clo.clone(), idx, remaining, env: env.clone() });
+                return State::Eval(d, env);
+            } else {
+                env = bind(env, &x.name, Value::Nil);
+            }
+            idx += 1;
+        }
+        if let Some(r) = &ll.rest {
+            env = bind(env, &r.name, Value::from_vec(remaining.into()));
+        }
+        State::Eval(clo.body, env)
     }
 
     /// Fuel left after running.
@@ -246,14 +328,14 @@ impl<'a> Machine<'a> {
         let err = |m: String| Diagnostic::new(span.clone(), m);
         match f {
             Value::Closure(c) => {
-                if c.params.len() != args.len() {
-                    return Err(err(format!("function takes {} argument(s), got {}", c.params.len(), args.len())));
-                }
+                c.params.check_count(args.len()).map_err(err)?;
+                self.switch_to(c.owner, stack);
                 let mut env = c.env.clone();
-                for (p, v) in c.params.iter().zip(args) {
-                    env = bind(env, &p.name, v);
+                let mut args: VecDeque<Value<'a>> = args.into();
+                for p in &c.params.required {
+                    env = bind(env, &p.name, args.pop_front().unwrap());
                 }
-                Ok(State::Eval(c.body, env))
+                Ok(self.bind_optional(c, env, args, 0, stack))
             }
             Value::Prim(p) => {
                 p.check_arity(args.len()).map_err(err)?;
@@ -325,7 +407,9 @@ impl<'a> Machine<'a> {
                         ExprKind::Var(x) => self.lookup(x, &env, &e.span, &mut stack)?,
                         ExprKind::Quote(d) => State::Return(datum(d)),
                         ExprKind::Lambda(params, body) => {
-                            State::Return(Value::Closure(Rc::new(Closure { params, body, env })))
+                            let name = self.defuns.get(&(e as *const Expr)).copied();
+                            let owner = name.or(self.current);
+                            State::Return(Value::Closure(Rc::new(Closure { params, body, env, name, owner })))
                         }
                         ExprKind::Let(bs, body) => match bs.first() {
                             None => State::Eval(body, env),
@@ -357,6 +441,15 @@ impl<'a> Machine<'a> {
                 }
                 State::Return(v) => match stack.pop() {
                     None => return Ok(v),
+                    Some(Kont::Restore(f)) => {
+                        self.current = f;
+                        self.gates.leave_function();
+                        State::Return(v)
+                    }
+                    Some(Kont::Optional { clo, idx, remaining, env }) => {
+                        let env = bind(env, &clo.params.optional[idx].0.name, v);
+                        self.bind_optional(clo, env, remaining, idx + 1, &mut stack)
+                    }
                     Some(Kont::Global(x)) => {
                         self.cache.insert(x, v.clone());
                         State::Return(v)
@@ -648,6 +741,45 @@ fn apply_prim<'a>(gates: &mut Gates, p: Prim, args: Vec<Value<'a>>) -> Result<Va
                 cur = cdr(&cur)?;
             }
             car(&cur)?
+        }
+        Nthcdr => {
+            let n = int(&args[0])?;
+            if n < 0 {
+                return Err(format!("`nthcdr` needs a non-negative index, got {n}"));
+            }
+            let mut cur = args[1].clone();
+            for _ in 0..n {
+                cur = cdr(&cur)?;
+            }
+            cur
+        }
+        Subseq => {
+            let items = list(&args[0])?;
+            let start = int(&args[1])?;
+            let end = match args.get(2) {
+                None | Some(Value::Nil) => items.len() as i64,
+                Some(e) => int(e)?,
+            };
+            if start < 0 || end < start || end > items.len() as i64 {
+                return Err(format!("`subseq` bounds {start}..{end} are outside a list of length {}", items.len()));
+            }
+            Value::from_vec(items[start as usize..end as usize].to_vec())
+        }
+        Last => {
+            let items = list(&args[0])?;
+            Value::from_vec(items.last().cloned().into_iter().collect())
+        }
+        Butlast => {
+            let items = list(&args[0])?;
+            let n = match args.get(1) {
+                Some(v) => int(v)?,
+                None => 1,
+            };
+            if n < 0 {
+                return Err(format!("`butlast` needs a non-negative count, got {n}"));
+            }
+            let keep = items.len().saturating_sub(n as usize);
+            Value::from_vec(items[..keep].to_vec())
         }
         Length => Value::Int(list(&args[0])?.len() as i64),
         List => Value::from_vec(args),

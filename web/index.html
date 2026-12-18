@@ -1,4 +1,23 @@
 <!DOCTYPE html>
+<!--
+  Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+  Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU Affero General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU Affero General Public License for more details.
+
+  You should have received a copy of the GNU Affero General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+  SPDX-License-Identifier: AGPL-3.0-or-later
+-->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -7,37 +26,71 @@
 <style>
   :root { color-scheme: dark; --bg:#0d1014; --panel:#161b22; --line:#2a313b; --fg:#d7dde5; --dim:#8b95a3; --acc:#f2d06b; --ok:#6bd68a; --bad:#ef6b6b; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; display:grid; grid-template-columns: 340px 1fr; height:100vh; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; display:grid; grid-template-columns: 440px 1fr; height:100vh; }
   aside { border-right:1px solid var(--line); padding:14px; overflow:auto; display:flex; flex-direction:column; gap:14px; }
   h1 { font-size:16px; margin:0; } h1 small { color:var(--dim); font-weight:normal; }
   h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 6px; }
-  textarea { width:100%; height:260px; background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:13px/1.4 ui-monospace, monospace; resize:vertical; }
   button, select { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
   button:hover { border-color:var(--dim); } button.primary { background:var(--acc); color:#1a1a1a; border-color:var(--acc); }
+  .gap-top { margin-top:6px; }
+  .legal { font-size:12px; color:var(--dim); margin:4px 0; } .legal a, #source a { color:var(--acc); }
+  #source-links { padding-left:18px; }
+  button.small { padding:2px 8px; font-size:12px; }
   .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
   .bit { min-width:52px; font-family:ui-monospace, monospace; }
   .bit.on { background:#3a3220; border-color:var(--acc); color:var(--acc); }
   table { border-collapse:collapse; width:100%; font-family:ui-monospace, monospace; }
   td, th { text-align:left; padding:3px 6px; border-bottom:1px solid var(--line); } th { color:var(--dim); font-weight:normal; }
   .ok { color:var(--ok); } .bad { color:var(--bad); } .dim { color:var(--dim); }
-  #err { color:var(--bad); white-space:pre-wrap; font-family:ui-monospace, monospace; font-size:12px; }
+  #err { color:var(--bad); white-space:pre; overflow:auto; font-family:ui-monospace, monospace; font-size:12px; }
   main { position:relative; overflow:hidden; }
   canvas { position:absolute; inset:0; width:100%; height:100%; image-rendering:pixelated; cursor:grab; }
   #hud { position:absolute; left:10px; bottom:10px; background:#0d1014cc; padding:6px 10px; border-radius:6px; font:12px ui-monospace, monospace; color:var(--dim); pointer-events:none; }
+
+  /* Editor: a highlighted <pre> under a transparent <textarea>. */
+  .editor { position:relative; height:300px; border:1px solid var(--line); border-radius:6px; background:var(--panel); resize:vertical; overflow:hidden; }
+  .editor pre, .editor textarea { position:absolute; inset:0; margin:0; padding:8px; border:0; font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space:pre; overflow:auto; tab-size:2; }
+  .editor pre { pointer-events:none; color:var(--fg); }
+  .editor textarea { background:transparent; color:transparent; caret-color:var(--fg); resize:none; outline:none; }
+  .editor textarea::selection { background:#3a4a6b; color:transparent; }
+  .c-comment { color:#6a7686; font-style:italic; } .c-string { color:#a5d6a7; } .c-quote { color:#f2d06b; }
+  .c-special { color:#c792ea; font-weight:600; } .c-gate { color:#ff9e64; font-weight:600; } .c-builtin { color:#82aaff; }
+  .c-lambdakw { color:#f78c6c; font-style:italic; } .c-const { color:#f2d06b; } .c-number { color:#f2d06b; }
+  .c-defname { font-weight:700; color:#e6edf3; }
+  .p0 { color:#8b95a3; } .p1 { color:#c792ea; } .p2 { color:#82aaff; } .p3 { color:#89ddff; } .p4 { color:#c3e88d; } .p5 { color:#ffcb6b; }
+
+  /* Functions panel */
+  #fns td { padding:3px 4px; } .swatch { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:middle; }
+  #fns tr.entry td { background:#1d2430; } .tag { font-size:11px; color:var(--acc); }
 </style>
 </head>
 <body>
 <aside>
   <h1>Geheimnis <small>Lisp / netlist → Game of Life</small></h1>
+  <p class="legal">Free software under the <a href="LICENSE.txt">GNU AGPL v3 or later</a>, with no warranty ·
+    <a href="#source">get the source code</a></p>
   <section>
     <h2>Program <span class="dim">(Common Lisp or netlist)</span></h2>
-    <textarea id="src" spellcheck="false"></textarea>
-    <div class="row" style="margin-top:6px">
-      <button class="primary" id="compile">Compile</button>
+    <div class="editor">
+      <pre id="hl" aria-hidden="true"></pre>
+      <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    </div>
+    <div class="row gap-top">
+      <button type="button" class="primary" id="compile">Compile</button>
       <select id="example"></select>
+      <span class="dim">Ctrl/⌘+Enter compiles</span>
     </div>
     <div id="err"></div>
     <div id="info" class="dim"></div>
+  </section>
+  <section id="fnsec" hidden>
+    <h2>Functions <span class="dim">(mark regions · simulate alone)</span></h2>
+    <table id="fns"></table>
+    <div class="row gap-top">
+      <label><input type="checkbox" id="markall"> mark all</label>
+      <label title="a function's region also contains the gadgets of the functions it calls"><input type="checkbox" id="inclusive" checked> include called functions</label>
+      <button type="button" class="small" id="backmain" hidden>back to main</button>
+    </div>
   </section>
   <section>
     <h2>Inputs <span class="dim">(click to toggle; restarts)</span></h2>
@@ -46,9 +99,9 @@
   <section>
     <h2>Simulation</h2>
     <div class="row">
-      <button id="run">Run</button>
-      <button id="step">+30 gen</button>
-      <button id="reset">Reset</button>
+      <button type="button" id="run">Run</button>
+      <button type="button" id="step">+30 gen</button>
+      <button type="button" id="reset">Reset</button>
       <label>speed <select id="speed">
         <option value="1">1</option><option value="4">4</option><option value="16" selected>16</option>
         <option value="64">64</option><option value="256">256</option></select> gen/frame</label>
@@ -61,9 +114,18 @@
   </section>
   <section>
     <h2>Export</h2>
-    <button id="rle">Download .rle (Golly)</button>
+    <button type="button" id="rle">Download .rle (Golly)</button>
   </section>
-  <p class="dim">Wheel to zoom, drag to pan. Gold boxes mark the output probes: a glider passing through means 1.</p>
+  <section id="source">
+    <h2>Source code &amp; license</h2>
+    <p class="legal">Geheimnis is free software: you can redistribute it and/or modify it under the terms of the
+      <a href="LICENSE.txt">GNU Affero General Public License</a> as published by the Free Software Foundation,
+      either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it
+      will be useful, but WITHOUT ANY WARRANTY; see the license for details.</p>
+    <p class="legal">The compiler running on this page is built from the source code offered here:</p>
+    <ul class="legal" id="source-links"><li>Loading…</li></ul>
+  </section>
+  <p class="dim">Wheel to zoom, drag to pan. Gold boxes mark the output probes: a glider passing through means 1. Marked functions are shaded in their colour.</p>
 </aside>
 <main>
   <canvas id="view"></canvas>

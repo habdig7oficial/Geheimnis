@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 [workspace]
 resolver = "2"
 members = ["crates/*"]
@@ -5,6 +8,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "AGPL-3.0-or-later"
 
 # The Rule 110 tests simulate ~10^5 generations; keep them fast.
 [profile.test]

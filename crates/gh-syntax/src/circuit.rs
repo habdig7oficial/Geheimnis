@@ -1,3 +1,21 @@
+// Geheimnis: a compiler from Lisp to esoteric platforms (Rule 110, Game of Life).
+// Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Lisp → netlist: elaborate a program into a combinational circuit.
 //!
 //! `main`'s parameters become circuit inputs (wires). The program runs at
@@ -25,14 +43,44 @@ fn signal_name(s: &str) -> String {
     out
 }
 
+/// Label given to the circuit inputs in [`Program::to_circuit`].
+pub const INPUTS: &str = "inputs";
+
+/// A program compiled to a circuit, with the source function of each signal.
+#[derive(Debug, Clone)]
+pub struct Elaborated {
+    pub netlist: Netlist,
+    /// Signal → the function whose code created its gate ([`INPUTS`] for inputs).
+    pub owner: HashMap<String, String>,
+    /// Signal → every function that was being called when its gate was
+    /// created: the functions whose result depends on it. The entry function
+    /// contains every gate.
+    pub within: HashMap<String, Vec<String>>,
+}
+
 impl Program {
-    /// Compile to a netlist (see the module documentation).
+    /// Compile `main` to a netlist (see the module documentation).
     pub fn to_netlist(&self, fuel: u64) -> Result<Netlist, Diagnostics> {
+        Ok(self.to_circuit("main", fuel)?.netlist)
+    }
+
+    /// Compile function `entry` to a netlist: its parameters are the inputs.
+    /// Also records which functions computed each signal.
+    pub fn to_circuit(&self, entry: &str, fuel: u64) -> Result<Elaborated, Diagnostics> {
         let wrap = |d: Diagnostic| Diagnostics { file: self.file.clone(), list: vec![d] };
-        let main = self.get("main").ok_or_else(|| wrap(Diagnostic::new(0..0, "no `main` definition")))?;
-        let params: &[Ident] = match &main.value.kind {
-            ExprKind::Lambda(ps, _) => ps,
-            _ => &[],
+        let main = self.get(entry).ok_or_else(|| wrap(Diagnostic::new(0..0, format!("no definition of `{entry}`"))))?;
+        let params: Vec<&Ident> = match &main.value.kind {
+            ExprKind::Lambda(ll, _) => {
+                if let Some(r) = &ll.rest {
+                    return Err(wrap(
+                        Diagnostic::new(r.span.clone(), format!("`{entry}` takes `&rest` arguments, so its circuit has no fixed inputs"))
+                            .with_label("here")
+                            .with_note("a circuit needs one input per parameter: list them explicitly"),
+                    ));
+                }
+                ll.required.iter().chain(ll.optional.iter().map(|(x, _)| x)).collect()
+            }
+            _ => vec![],
         };
 
         let mut m = Machine::new(self, fuel);
@@ -42,7 +90,7 @@ impl Program {
 
         let bad = |v: &Value| {
             wrap(
-                Diagnostic::new(main.name.span.clone(), format!("`main` must return a bit or a list of bits, got {v}"))
+                Diagnostic::new(main.name.span.clone(), format!("`{entry}` must return a bit or a list of bits to be a circuit, got {v}"))
                     .with_note("bits are T, NIL, or values computed from the inputs with logic gates"),
             )
         };
@@ -62,7 +110,7 @@ impl Program {
                 if names.len() != outs.len() {
                     return Err(wrap(Diagnostic::new(
                         d.span.clone(),
-                        format!("{} output name(s) declared, but `main` returns {} bit(s)", names.len(), outs.len()),
+                        format!("{} output name(s) declared, but `{entry}` returns {} bit(s)", names.len(), outs.len()),
                     )));
                 }
                 names
@@ -145,7 +193,22 @@ impl Program {
         for (name, b) in output_defs {
             defs.push((name, Operand::Expr(Op::Buf, vec![operand(b)])));
         }
-        Ok(Netlist { inputs: input_names, outputs: output_names, defs })
+        let mut owner: HashMap<String, String> = input_names.iter().map(|n| (n.clone(), INPUTS.to_string())).collect();
+        let mut within: HashMap<String, Vec<String>> = HashMap::new();
+        for (w, name) in &names {
+            if matches!(nodes[*w as usize], Gate::Input(_)) {
+                continue;
+            }
+            if let Some(f) = m.gates.function_of(*w) {
+                owner.insert(name.clone(), f.to_string());
+            }
+            let mut fs: Vec<String> = m.gates.functions_within(*w).into_iter().map(str::to_string).collect();
+            if !fs.iter().any(|f| f == entry) {
+                fs.push(entry.to_string());
+            }
+            within.insert(name.clone(), fs);
+        }
+        Ok(Elaborated { netlist: Netlist { inputs: input_names, outputs: output_names, defs }, owner, within })
     }
 }
 
