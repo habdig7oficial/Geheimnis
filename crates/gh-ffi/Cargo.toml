@@ -1,0 +1,21 @@
+# Copyright (C) 2026 Mateus Felipe da Silveira Vieira
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "gh-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C interface to the Geheimnis compiler (used by the Common Lisp library in lisp/)"
+
+[lib]
+# libgeheimnis.dylib / libgeheimnis.so / geheimnis.dll
+name = "geheimnis"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gh-syntax = { path = "../gh-syntax" }
+gh-netlist = { path = "../gh-netlist" }
+gh-life = { path = "../gh-life" }
+gh-cts = { path = "../gh-cts" }
+gh-rule110 = { path = "../gh-rule110" }

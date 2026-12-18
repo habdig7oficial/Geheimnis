@@ -143,6 +143,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gh-ffi"
+version = "0.1.0"
+dependencies = [
+ "gh-cts",
+ "gh-life",
+ "gh-netlist",
+ "gh-rule110",
+ "gh-syntax",
+]
+
+[[package]]
 name = "gh-life"
 version = "0.1.0"
 dependencies = [

@@ -46,6 +46,13 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      - name: Test the Common Lisp library (SBCL)
+        run: |
+          sudo apt-get install -y --no-install-recommends sbcl
+          sbcl --non-interactive --eval '(require :asdf)' \
+               --eval '(asdf:load-asd (truename "geheimnis.asd"))' \
+               --eval '(asdf:test-system "geheimnis")'
+
       - name: Build the static site into web/
         run: cargo web --build-only
 
