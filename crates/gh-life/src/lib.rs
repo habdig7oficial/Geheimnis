@@ -30,5 +30,5 @@ pub mod grid;
 pub mod synth;
 
 pub use cells::{Cells, Orient};
-pub use circuit::{compile, compile_labeled, part_rect, LifeCircuit, NetlistToLife};
+pub use circuit::{compile, compile_labeled, part_rect, Injection, LifeCircuit, LiveRun, NetlistToLife};
 pub use grid::Grid;

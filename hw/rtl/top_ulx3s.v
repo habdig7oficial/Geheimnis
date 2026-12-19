@@ -4,7 +4,8 @@
 //
 // The Life computer on a Radiona ULX3S (Lattice ECP5 85F): the 25 MHz clock
 // multiplied to 50 MHz, the host link on the USB serial port at 2 Mbaud.
-// LEDs: 0 = stepping, 1..7 = the first seven outputs' probe bits.
+// LEDs: 0 = stepping, 1..7 = the first seven sink bits (a machine's
+// registers, or a circuit's outputs).
 // Button 0 (PWR) resets.
 
 module top_ulx3s (
@@ -38,20 +39,21 @@ module top_ulx3s (
     always @(posedge clk) rst_q <= {rst_q[2:0], !locked || !btn[0]};
     wire rst = rst_q[3];
 
-    wire       rx_valid, tx_valid, tx_ready, busy;
+    wire       rx_valid, tx_valid, tx_ready, stepping;
     wire [7:0] rx_data, tx_data;
-    wire [63:0] probe_bits;
+    wire [63:0] sinks;
     uart_rx #(.DIV(25)) urx (.clk(clk), .rst(rst), .rxd(ftdi_txd), .valid(rx_valid), .data(rx_data));
     uart_tx #(.DIV(25)) utx (.clk(clk), .rst(rst), .valid(tx_valid), .data(tx_data), .ready(tx_ready), .txd(ftdi_rxd));
 
-    // 40960 words = 2.6 Mbit of the ECP5's 3.7 Mbit block RAM: e.g. a
-    // 4096 x 640 or 1700 x 1500 cell grid.
-    life_core #(.ADDR_W(16), .MEM_WORDS(40960), .MAX_WPR(64), .MAX_ENTRIES(64)) core (
+    // 49152 words = 3 Mbit of the ECP5's 3.7 Mbit block RAM: e.g. an
+    // 8192 x 384 or 4096 x 768 cell grid (examples/lisp/echo.lisp fits).
+    // 1024 entries.
+    life_core #(.ADDR_W(16), .MEM_WORDS(49152), .WPR_W(8), .MAX_WPR(128), .ENTRY_W(10)) core (
         .clk(clk), .rst(rst),
         .rx_valid(rx_valid), .rx_data(rx_data), .rx_ready(),
         .tx_valid(tx_valid), .tx_data(tx_data), .tx_ready(tx_ready),
-        .busy(busy), .probe_bits(probe_bits)
+        .active(), .stepping(stepping), .sinks(sinks)
     );
 
-    assign led = {probe_bits[6:0], busy};
+    assign led = {sinks[6:0], stepping};
 endmodule

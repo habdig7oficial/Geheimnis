@@ -5,9 +5,14 @@
 // The Life computer in simulation: life_core.v compiled by Verilator, driven
 // from stdin and answering on stdout with the same bytes the board's UART
 // would carry. The host (crates/gh-fpga) cannot tell the two apart.
-// On stderr at exit: the number of clocks simulated.
+//
+// It runs in real time: while the core is busy (a running machine never
+// stops being busy) stdin is polled without blocking, so bytes typed at any
+// moment reach the machine and its events come out as they happen. Only an
+// idle core waits for the host. On stderr at exit: the clocks simulated.
 
 #include <cstdio>
+#include <poll.h>
 #include <unistd.h>
 #include "Vlife_core.h"
 #include "verilated.h"
@@ -31,8 +36,9 @@ int main(int argc, char **argv) {
     tick();
     core.rst = 0;
 
-    unsigned char out[4096];
-    size_t pending = 0;
+    unsigned char in[4096], out[4096];
+    size_t in_at = 0, in_len = 0, pending = 0;
+    bool eof = false;
     auto flush = [&] {
         size_t done = 0;
         while (done < pending) {
@@ -43,17 +49,31 @@ int main(int argc, char **argv) {
         pending = 0;
         return true;
     };
+    // Reads what stdin has; blocks only if `wait`.
+    auto fill = [&](bool wait) {
+        if (in_at < in_len || eof) return;
+        pollfd p = {0, POLLIN, 0};
+        if (!wait && poll(&p, 1, 0) <= 0) return;
+        ssize_t n = read(0, in, sizeof in);
+        if (n <= 0) eof = true;
+        in_at = 0;
+        in_len = n > 0 ? size_t(n) : 0;
+    };
 
     for (;;) {
         core.rx_valid = 0;
         if (core.rx_ready) {
-            // Ready for a byte: everything answered so far goes out first,
-            // since the host may be waiting for it before it sends more.
-            unsigned char b;
-            if (!flush()) break;
-            if (read(0, &b, 1) != 1) break;
-            core.rx_valid = 1;
-            core.rx_data = b;
+            bool idle = !core.active;
+            if ((clocks & 4095) == 0 || idle) {
+                if (!flush()) break;
+                fill(idle);
+            }
+            if (in_at < in_len) {
+                core.rx_valid = 1;
+                core.rx_data = in[in_at++];
+            } else if (eof) {
+                break;
+            }
         }
         tick();
         if (core.tx_valid) {

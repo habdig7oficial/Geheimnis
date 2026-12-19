@@ -121,6 +121,139 @@ impl LifeCircuit {
     }
 }
 
+/// A circuit input fed live: instead of its gun, the glider that gun would
+/// fire is written into the grid (OR-ed in) after every generation `g` with
+/// `g % 30 == phase` while the input is 1. Each use of an input in the
+/// circuit has its own gun, so an input can have several injections.
+#[derive(Debug, Clone)]
+pub struct Injection {
+    pub input: usize,
+    pub phase: u64,
+    pub cells: Cells,
+}
+
+impl LifeCircuit {
+    /// Index pairs (gun, switch) of the parts that make up circuit inputs.
+    fn input_parts(&self) -> Vec<(usize, usize)> {
+        let mut pairs = vec![];
+        for (si, p) in self.parts.iter().enumerate() {
+            let Part::Switch { dir, x, y, .. } = *p else { continue };
+            let (ox, oy) = crate::synth::switch_offset(dir);
+            let gun = self.parts.iter().position(|g| {
+                matches!(*g, Part::Gun { dir: d, x: gx, y: gy, .. } if d == dir && gx + ox == x && gy + oy == y)
+            });
+            pairs.push((gun.expect("every switch sits in front of its input's gun"), si));
+        }
+        pairs
+    }
+
+    /// The pattern without the inputs' guns and switches: run it with
+    /// [`LifeCircuit::injections`] to feed inputs that change while it runs.
+    pub fn live_cells(&self) -> Cells {
+        let skip: Vec<usize> = self.input_parts().into_iter().flat_map(|(g, s)| [g, s]).collect();
+        let mut c = Cells::new();
+        for (i, p) in self.parts.iter().enumerate() {
+            if !skip.contains(&i) {
+                c.union_with(&part_cells(p));
+            }
+        }
+        c
+    }
+
+    /// A grid holding [`LifeCircuit::live_cells`] (the same area as [`LifeCircuit::grid`]).
+    pub fn live_grid(&self) -> Grid {
+        let r = self.bbox();
+        let mut g = Grid::new(r.x0 - 40, r.y0 - 40, (r.x1 - r.x0 + 81) as usize, (r.y1 - r.y0 + 81) as usize);
+        g.add(&self.live_cells());
+        g
+    }
+
+    /// For every input gun, the glider it fires, caught just past its switch
+    /// (before anything else touches the stream), and when.
+    pub fn injections(&self) -> Vec<Injection> {
+        self.input_parts()
+            .into_iter()
+            .map(|(gi, si)| {
+                let Part::Switch { input, dir, x: sx, y: sy } = self.parts[si] else { unreachable!() };
+                let gun = part_cells(&self.parts[gi]);
+                let mut g = Grid::around(&gun, 120);
+                // Past the switch eater and its clearance, still inside the
+                // input's own segment (it ends 90 cells along from the gun);
+                // the glider before it is 15 cells further on.
+                let (gx, gy) = match self.parts[gi] {
+                    Part::Gun { x, y, .. } => (x, y),
+                    _ => unreachable!(),
+                };
+                let base = crate::synth::along(dir, (gx, gy));
+                let switch = crate::synth::along(dir, (sx, sy)) - base;
+                let (lo, hi) = (switch + 6, switch + 16);
+                for gen in 1..=400u64 {
+                    g.step();
+                    if gen < 200 {
+                        continue;
+                    }
+                    let near: Vec<(i64, i64)> = g
+                        .cells()
+                        .0
+                        .into_iter()
+                        .filter(|&p| (switch..=hi + 4).contains(&(crate::synth::along(dir, p) - base)))
+                        .collect();
+                    if near.len() == 5 && near.iter().all(|&p| (lo..=hi).contains(&(crate::synth::along(dir, p) - base))) {
+                        return Injection { input, phase: gen % 30, cells: Cells::from_iter(near) };
+                    }
+                }
+                panic!("the gun of input {input} fires no glider past its switch")
+            })
+            .collect()
+    }
+}
+
+/// A circuit running with live inputs: the software model of what the Life
+/// computer's hardware does (see `gh-fpga`).
+pub struct LiveRun {
+    pub grid: Grid,
+    pub injections: Vec<Injection>,
+    pub probes: Vec<Probe>,
+}
+
+impl LiveRun {
+    pub fn new(c: &LifeCircuit) -> LiveRun {
+        LiveRun { grid: c.live_grid(), injections: c.injections(), probes: c.probes.clone() }
+    }
+
+    /// One generation, then the gliders of the inputs that are 1.
+    pub fn step(&mut self, inputs: &[bool]) {
+        self.grid.step();
+        let phase = self.grid.generation % 30;
+        for inj in &self.injections {
+            if inj.phase == phase && inputs[inj.input] {
+                self.grid.add(&inj.cells);
+            }
+        }
+    }
+
+    /// Which probes see a live cell now.
+    pub fn probe(&self) -> Vec<bool> {
+        self.probes.iter().map(|p| self.grid.count_in(p.rect.x0, p.rect.y0, p.rect.x1, p.rect.y1) > 0).collect()
+    }
+
+    /// Hold `inputs` for `settle` generations, then read the outputs over
+    /// `window` more, as [`LifeCircuit::run`] does.
+    pub fn sample(&mut self, inputs: &[bool], settle: u64, window: u64) -> Vec<bool> {
+        for _ in 0..settle {
+            self.step(inputs);
+        }
+        let mut seen = vec![false; self.probes.len()];
+        for _ in 0..window {
+            self.step(inputs);
+            for (s, p) in seen.iter_mut().zip(self.probe()) {
+                *s |= p;
+            }
+        }
+        seen
+    }
+}
+
 /// Compile a netlist into a Life circuit.
 pub fn compile(n: &Netlist) -> Result<LifeCircuit> {
     compile_labeled(n, &HashMap::new())
@@ -181,7 +314,7 @@ pub fn compile_labeled(n: &Netlist, labels: &HashMap<String, String>) -> Result<
         };
         parts.append(&mut placed_parts);
         probes.push(Probe { name: name.clone(), rect: probe_rect });
-        next_x = rect.x1 + 120;
+        next_x = rect.x1 + 30;
         max_y = max_y.max(rect.y1);
     }
     if parts.is_empty() && n.outputs.is_empty() {
@@ -251,5 +384,33 @@ impl Ir for LifeCircuit {
         }
         let bits: Vec<bool> = input.iter().map(|&x| x != 0).collect();
         Ok(self.run(&bits).into_iter().map(u64::from).collect())
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    fn circuit(src: &str) -> (Netlist, LifeCircuit) {
+        let n = Netlist::parse(src).unwrap();
+        let c = compile(&n).unwrap();
+        (n, c)
+    }
+
+    /// Inputs fed by injected gliders compute what the guns compute, and
+    /// they can change while the circuit runs.
+    #[test]
+    fn injected_inputs_match_guns() {
+        let (n, c) = circuit("input a b\no = and a (not b)\np = xor a b\noutput o p\n");
+        let inj = c.injections();
+        assert!(inj.len() >= 2, "every input use has a gun");
+        assert!(inj.iter().all(|i| i.cells.len() == 5));
+        let mut live = LiveRun::new(&c);
+        // Change the inputs from one sample to the next, without reloading.
+        for bits in [[false, false], [true, false], [true, true], [false, true], [true, false], [false, false]] {
+            let got = live.sample(&bits, c.settle, 60);
+            assert_eq!(got, c.run(&bits), "{bits:?}");
+            assert_eq!(got, n.eval(&bits).unwrap(), "{bits:?}");
+        }
     }
 }

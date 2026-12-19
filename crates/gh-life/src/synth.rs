@@ -220,6 +220,17 @@ fn eater_for(dir: Dir, v: i64, along: i64) -> (i64, i64) {
     dir.point(lane, along)
 }
 
+/// Where an input's switch eater sits relative to its gun (see
+/// [`Built::input`]): how [`crate::LifeCircuit::injections`] pairs them.
+pub fn switch_offset(dir: Dir) -> (i64, i64) {
+    eater_for(dir, 0, 74)
+}
+
+/// Along-the-stream coordinate of a point for a `dir` stream.
+pub fn along(dir: Dir, p: (i64, i64)) -> i64 {
+    dir.along(p)
+}
+
 fn eater_rect(dir: Dir, (x, y): (i64, i64)) -> Rect {
     match dir {
         Dir::SE => Rect::new(x, y, x + 3, y + 3),

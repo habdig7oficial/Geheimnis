@@ -26,7 +26,15 @@
 //! geheimnis life-check <file.net|file.lisp> [--entry <fn>]
 //! geheimnis run <file.lisp> [args...] [--entry <fn>]
 //! geheimnis fpga info|run|check <file.net|file.lisp> [args...] [--entry <fn>] (--port <dev> | --sim)
+//! geheimnis machine run <file.lisp|file.net> [--entry <fn>] (--netlist | --life | --sim | --port <dev>)
+//!                       [--trace] [--ticks <n>]
 //! ```
+//!
+//! `machine run` runs a `defmachine` tick after tick: keys typed go to its
+//! input queue (port 0) and the bytes it sends to port 0 are printed, while
+//! it keeps running. `--netlist` evaluates the step function directly,
+//! `--life` simulates it in Game of Life in software, `--sim` and `--port`
+//! run it on the Life computer.
 //!
 //! `fpga` runs a circuit compiled to Game of Life on the Life computer (see
 //! `gh-fpga` and `hw/`): on the board through its serial port, or on its
@@ -108,7 +116,8 @@ fn usage() -> String {
          \x20      geheimnis run <file.lisp> [args...] [--entry <fn>]\n\
          \x20      geheimnis fpga info (--port <dev> | --sim)\n\
          \x20      geheimnis fpga run <file.net|file.lisp> <t|nil>... [--entry <fn>] (--port <dev> | --sim)\n\
-         \x20      geheimnis fpga check <file.net|file.lisp> [--entry <fn>] (--port <dev> | --sim)\n\n\
+         \x20      geheimnis fpga check <file.net|file.lisp> [--entry <fn>] (--port <dev> | --sim)\n\
+         \x20      geheimnis machine run <file.lisp|file.net> [--entry <fn>] (--netlist | --life | --sim | --port <dev>) [--trace] [--ticks <n>]\n\n\
          .lisp programs are Common Lisp, run by ECL or SBCL ($GEHEIMNIS_LISP, else ecl, else sbcl);\n\
          --entry picks the function to compile or run (default main).\n\
          fpga runs the Game of Life circuit on the Life computer: an FPGA on serial port <dev>,\n\
@@ -213,6 +222,181 @@ fn printed_bits(v: &str) -> Option<Vec<bool>> {
             _ => None,
         })
         .collect()
+}
+
+/// The terminal in raw mode (keys arrive one by one, unechoed) while alive.
+struct RawTerminal(Option<String>);
+
+impl RawTerminal {
+    fn new() -> RawTerminal {
+        use std::io::IsTerminal;
+        let stty = |args: &[&str]| -> Option<String> {
+            let tty = std::fs::File::open("/dev/tty").ok()?;
+            let out = std::process::Command::new("stty").args(args).stdin(tty).output().ok()?;
+            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        if !std::io::stdin().is_terminal() {
+            return RawTerminal(None);
+        }
+        let saved = stty(&["-g"]);
+        if saved.is_some() {
+            stty(&["raw", "-echo"]);
+        }
+        RawTerminal(saved)
+    }
+
+    fn raw(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl Drop for RawTerminal {
+    fn drop(&mut self) {
+        if let (Some(saved), Ok(tty)) = (&self.0, std::fs::File::open("/dev/tty")) {
+            let _ = std::process::Command::new("stty").arg(saved).stdin(tty).status();
+        }
+    }
+}
+
+/// `geheimnis machine run …`: a defmachine, tick after tick, with the
+/// terminal as its port 0.
+fn machine(argv: &[String]) -> Result<(), String> {
+    use gh_fpga::machine::{self as m, Machine};
+    use std::io::{Read, Write};
+    const USE: &str = "usage: geheimnis machine run <file.lisp|file.net> [--entry <fn>] (--netlist | --life | --sim | --port <dev>) [--trace] [--ticks <n>]";
+    let (entry, rest) = take_entry(argv)?;
+    let (mut backend, mut port, mut trace, mut ticks, mut files) = (None, None, false, None, vec![]);
+    let mut it = rest.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--netlist" | "--life" | "--sim" => backend = Some(a[2..].to_string()),
+            "--port" => {
+                backend = Some("port".into());
+                port = Some(it.next().ok_or("--port needs a serial device")?);
+            }
+            "--trace" => trace = true,
+            "--ticks" => ticks = Some(it.next().and_then(|n| n.parse::<u64>().ok()).ok_or("--ticks needs a number")?),
+            _ => files.push(a),
+        }
+    }
+    let ([what, file], Some(backend)) = (files.as_slice(), backend) else { return Err(USE.into()) };
+    if what != "run" {
+        return Err(USE.into());
+    }
+    let annotated = if file.ends_with(".lisp") {
+        let src = read_source(file)?;
+        gh_lisp::Lisp::find()?.netlist(&src, &entry).map_err(|e| format!("{file}: {e}"))?
+    } else {
+        gh_netlist::Annotated::parse(&read_source(file)?).map_err(|e| e.to_string())?
+    };
+    let layout = m::Layout::new(&annotated)?;
+    // In Life, outputs that are always 0 need no circuit.
+    let (live_netlist, live_layout) = layout.prune(&annotated.netlist)?;
+    let circuit = || -> Result<gh_life::LifeCircuit, String> {
+        let c = gh_life::compile(&live_netlist).map_err(|e| e.to_string())?;
+        let r = c.bbox();
+        eprintln!(
+            "{file}: {}x{} cells, {} generations a tick",
+            r.x1 - r.x0 + 1,
+            r.y1 - r.y0 + 1,
+            c.settle + gh_fpga::SAMPLE as u64
+        );
+        Ok(c)
+    };
+    let mut machine: Box<dyn Machine> = match backend.as_str() {
+        "netlist" => Box::new(m::SoftMachine::new(m::NetlistCore::new(annotated.netlist.clone(), layout.clone()), &layout)),
+        "life" => Box::new(m::SoftMachine::new(m::LifeCore::new(&circuit()?, live_layout.clone()), &layout)),
+        _ => {
+            let fpga = match port {
+                Some(p) => gh_fpga::Fpga::serial(&p)?,
+                None => gh_fpga::Fpga::sim(&gh_fpga::default_sim())?,
+            };
+            let image = gh_fpga::MachineImage::new(&circuit()?, live_layout.clone());
+            eprintln!(
+                "{} words of grid, {} entries (the board holds 49152 words and 1024 entries)",
+                image.grid.width.div_ceil(64) * image.grid.height,
+                image.entries.len()
+            );
+            Box::new(gh_fpga::FpgaMachine::start(fpga, &image, &[])?)
+        }
+    };
+
+    let term = RawTerminal::new();
+    if term.raw() {
+        eprint!("running; type to send bytes to port 0, Ctrl-C to stop\r\n");
+    }
+    // Keys, read on their own thread so the machine never waits for them.
+    let (keys_tx, keys) = std::sync::mpsc::channel::<Option<u8>>();
+    std::thread::spawn(move || {
+        let mut b = [0u8];
+        while std::io::stdin().read(&mut b).is_ok_and(|n| n == 1) {
+            if keys_tx.send(Some(b[0])).is_err() {
+                return;
+            }
+        }
+        let _ = keys_tx.send(None);
+    });
+    let nl = if term.raw() { "\r\n" } else { "\n" };
+    let mut waiting: std::collections::VecDeque<u8> = Default::default();
+    let (mut eof, mut queued, mut after_eof) = (false, 0u64, 0);
+    let mut stdout = std::io::stdout();
+    loop {
+        while let Ok(k) = keys.try_recv() {
+            match k {
+                Some(3) if term.raw() => return Ok(()), // Ctrl-C
+                Some(4) if term.raw() => eof = true,    // Ctrl-D
+                Some(b) => waiting.push_back(if term.raw() && b == b'\r' { b'\n' } else { b }),
+                None => eof = true,
+            }
+        }
+        while let Some(&b) = waiting.front() {
+            if !machine.send(m::TERMINAL, b)? {
+                break; // the queue is full: again next tick
+            }
+            waiting.pop_front();
+            queued += 1;
+        }
+        let t = machine.tick()?;
+        if t.sinks >> m::TAKE & 1 == 1 && queued > 0 {
+            queued -= 1;
+        }
+        if trace {
+            let mut at = 0;
+            let regs: Vec<String> = layout
+                .registers
+                .iter()
+                .map(|r| {
+                    let v = t.registers() >> at & ((1u64 << r.width) - 1);
+                    at += r.width;
+                    format!("{}={v}", r.name)
+                })
+                .collect();
+            eprint!("[tick {}] {}{nl}", t.n, regs.join(" "));
+        }
+        if let Some((p, b)) = t.output() {
+            if p == m::TERMINAL {
+                if b == b'\n' {
+                    let _ = stdout.write_all(nl.as_bytes());
+                } else {
+                    let _ = stdout.write_all(&[b]);
+                }
+                let _ = stdout.flush();
+            } else {
+                eprint!("[port {p}] {b}{nl}");
+            }
+        }
+        if ticks.is_some_and(|n| t.n + 1 >= n) {
+            return Ok(());
+        }
+        // Piped input: stop once it has all been taken (and a tick more, for
+        // a last answer).
+        if eof && waiting.is_empty() && queued == 0 && ticks.is_none() {
+            after_eof += 1;
+            if after_eof > 2 {
+                return Ok(());
+            }
+        }
+    }
 }
 
 /// `geheimnis fpga info|run|check …`: the Life computer.
@@ -434,6 +618,7 @@ fn main() -> ExitCode {
         Some("life-check") => life_check(&argv[1..]),
         Some("run") => run_lisp(&argv[1..]),
         Some("fpga") => fpga(&argv[1..]),
+        Some("machine") => machine(&argv[1..]),
         _ => parse_args(&argv).and_then(build),
     };
     match result {

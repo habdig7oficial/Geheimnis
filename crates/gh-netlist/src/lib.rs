@@ -407,6 +407,7 @@ pub const INPUTS: &str = "inputs";
 /// #@ functions main f g       every defun, in source order
 /// #@ owner n1 f               the defun whose code built signal n1 (inputs: `inputs`)
 /// #@ within n1 f main         every defun running when it was built
+/// #@ register ticks 4 0       a machine's register: name, bits, initial value
 /// ```
 /// Plain netlists parse too, with no annotations.
 #[derive(Debug, Clone)]
@@ -416,12 +417,31 @@ pub struct Annotated {
     pub functions: Vec<String>,
     pub owner: HashMap<String, String>,
     pub within: HashMap<String, Vec<String>>,
+    /// A machine's registers (from `defmachine`), in order: empty for a
+    /// plain circuit.
+    pub registers: Vec<Register>,
+}
+
+/// A register of a machine: `width` bits, inputs `<name>0..` and outputs
+/// `next_<name>0..`, least significant first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Register {
+    pub name: String,
+    pub width: usize,
+    pub initial: u64,
 }
 
 impl Annotated {
     pub fn parse(src: &str) -> Result<Annotated> {
         let netlist = Netlist::parse(src)?;
-        let mut a = Annotated { netlist, entry: None, functions: vec![], owner: HashMap::new(), within: HashMap::new() };
+        let mut a = Annotated {
+            netlist,
+            entry: None,
+            functions: vec![],
+            owner: HashMap::new(),
+            within: HashMap::new(),
+            registers: vec![],
+        };
         for line in src.lines() {
             let Some(rest) = line.trim().strip_prefix("#@") else { continue };
             let words: Vec<&str> = rest.split_whitespace().collect();
@@ -433,6 +453,12 @@ impl Annotated {
                 }
                 ["within", signal, fs @ ..] => {
                     a.within.insert(signal.to_string(), fs.iter().map(|s| s.to_string()).collect());
+                }
+                ["register", name, width, initial] => {
+                    let (Ok(width), Ok(initial)) = (width.parse(), initial.parse()) else {
+                        return Err(err(format!("bad annotation `{}`", line.trim())));
+                    };
+                    a.registers.push(Register { name: name.to_string(), width, initial });
                 }
                 _ => return Err(err(format!("bad annotation `{}`", line.trim()))),
             }
@@ -458,6 +484,8 @@ mod tests {
         assert_eq!(a.within["n1"], ["f", "main"]);
         assert!(Annotated::parse("input a\n#@ bogus\noutput a\n").is_err());
         assert!(Annotated::parse("input a\noutput a\n").unwrap().functions.is_empty());
+        let m = Annotated::parse("#@ register ticks 4 3\ninput ticks0\noutput ticks0\n").unwrap();
+        assert_eq!(m.registers, [Register { name: "ticks".into(), width: 4, initial: 3 }]);
     }
 
     const FULL_ADDER: &str = "input a b cin\nt = xor a b\nsum = xor t cin\ncout = or (and a b) (and t cin)\noutput sum cout\n";

@@ -57,7 +57,10 @@
           (own '("IF" "WHEN" "UNLESS" "COND" "AND" "OR" "NOT" "NULL"
                  "EVERY" "SOME" "NOTANY" "NOTEVERY" "DEFUN")))
       (shadow own p)
-      (dolist (name (append own '("XOR" "NAND" "NOR" "XNOR" "OUTPUTS")))
+      (dolist (name (append own '("XOR" "NAND" "NOR" "XNOR" "OUTPUTS"
+                                  ;; Machines: see DEFMACHINE.
+                                  "DEFMACHINE" "TICK" "IN" "IN-PORT" "IN-VALID"
+                                  "BITS" "INCREMENT" "BITS=")))
         (export (list (intern name p)) p))
       ;; Everything else in CL is part of the language too.
       (do-external-symbols (s '#:cl)
@@ -335,6 +338,97 @@ attributes the gates its calls build to it."
   (setf *defuns* (cons (list name lambda-list outputs)
                        (remove name *defuns* :key #'first :test #'equal))))
 
+;;; ---- DEFMACHINE: a computer that runs tick after tick ---------------------------
+;;;
+;;; A machine is a step function. Each tick it sees its registers (lists of
+;;; bits, least significant first) and the I/O bus, and returns, through
+;;; TICK, the registers' next values and what to do on the bus:
+;;;
+;;;   IN        the byte at the head of the input queue (8 bits)
+;;;   IN-PORT   the port it came from (4 bits; the terminal is port 0)
+;;;   IN-VALID  whether there is one
+;;;   (TICK :reg value ... :take bit :out byte :out-port port)
+;;;             registers not given keep their values; :TAKE pops the
+;;;             input queue; :OUT sends a byte (to port 0 unless :OUT-PORT)
+;;;
+;;; Nothing waits: a machine with no input simply runs another tick, so it
+;;; polls IN-VALID and does other work meanwhile. The Life computer keeps
+;;; the registers and the queues (crates/gh-fpga); the step function is an
+;;; ordinary circuit, with inputs <reg>0.., in0..7, in_port0..3, in_valid
+;;; and outputs next_<reg>0.., out0..7, out_port0..3, out_valid, take.
+
+(defconstant +register-bits+ 48
+  "Register bits the Life computer holds.")
+
+(defun bit-list (value width what)
+  "VALUE (a list of WIDTH bits, an integer, or one bit when WIDTH is 1) as a list of bits."
+  (cond ((integerp value) (loop for i below width collect (logbitp i value)))
+        ((and (= width 1) (bitp value) (not (consp value))) (list value))
+        ((and (listp value) (= (length value) width) (every #'bitp value)) value)
+        (t (fail "~A must be ~D bit~:P (a list, least significant first, or an integer), got ~S"
+                 what width value))))
+
+(defun machine-bits (registers take out out-p out-port)
+  (unless (bitp take) (fail ":TAKE must be a bit, got ~S" take))
+  (append (loop for (var value width) in registers
+                append (bit-list value width (format nil "register ~(~A~)" var)))
+          (bit-list (if out-p out 0) 8 ":OUT")
+          (bit-list out-port 4 ":OUT-PORT")
+          (list (and out-p t) take)))
+
+(defmacro geheimnis-lisp:defmachine (name registers &body body)
+  "Define the machine NAME: REGISTERS are (var bits [initial]) (or just var:
+one bit, initially 0); BODY computes one tick and returns (TICK ...)."
+  (let* ((regs (mapcar (lambda (r)
+                         (destructuring-bind (var &optional (width 1) (initial 0)) (if (consp r) r (list r))
+                           (unless (and (symbolp var) (typep width '(integer 1)) (integerp initial))
+                             (fail "a register is (name bits [initial]), not ~S" r))
+                           (list var width initial)))
+                       registers))
+         (package *package*)
+         (params (loop for (var width) in regs
+                       collect (loop for i below width
+                                     collect (intern (format nil "~A~D" (symbol-name var) i) package))))
+         (ins (loop for i below 8 collect (intern (format nil "IN~D" i) package)))
+         (ports (loop for i below 4 collect (intern (format nil "IN-PORT~D" i) package)))
+         (outputs (append (loop for (var width) in regs
+                                append (loop for i below width collect (format nil "NEXT-~A~D" (symbol-name var) i)))
+                          (loop for i below 8 collect (format nil "OUT~D" i))
+                          (loop for i below 4 collect (format nil "OUT-PORT~D" i))
+                          (list "OUT-VALID" "TAKE"))))
+    (when (> (reduce #'+ regs :key #'second) +register-bits+)
+      (fail "machine ~(~A~) has ~D register bits; the Life computer holds ~D"
+            name (reduce #'+ regs :key #'second) +register-bits+))
+    `(progn
+       (setf (get ',name 'machine) ',regs)
+       (geheimnis-lisp:defun ,name (,@(reduce #'append params) ,@ins ,@ports geheimnis-lisp:in-valid)
+         (declare (geheimnis-lisp:outputs ,@outputs))
+         (let (,@(loop for (var) in regs for ps in params collect `(,var (list ,@ps)))
+               (geheimnis-lisp:in (list ,@ins))
+               (geheimnis-lisp:in-port (list ,@ports)))
+           (declare (ignorable ,@(mapcar #'first regs) geheimnis-lisp:in geheimnis-lisp:in-port))
+           (flet ((geheimnis-lisp:tick (&key ,@(loop for (var) in regs collect `(,var ,var))
+                                             (take nil) (out nil out-p) (out-port 0))
+                    (machine-bits (list ,@(loop for (var width) in regs collect `(list ',var ,var ,width)))
+                                  take out out-p out-port)))
+             ,@body))))))
+
+(defun geheimnis-lisp:bits (n width)
+  "The integer N as WIDTH bits, least significant first."
+  (loop for i below width collect (logbitp i n)))
+
+(defun geheimnis-lisp:increment (bits)
+  "BITS (least significant first) plus one, wrapping around."
+  (let ((carry t))
+    (loop for b in bits
+          collect (prog1 (geheimnis-lisp:xor b carry)
+                    (setf carry (geheimnis-lisp:and b carry))))))
+
+(defun geheimnis-lisp:bits= (a b)
+  "Whether the bit lists A and B are equal (B may be an integer)."
+  (let ((b (if (integerp b) (geheimnis-lisp:bits b (length a)) b)))
+    (geheimnis-lisp:every #'geheimnis-lisp:xnor a b)))
+
 ;;; ---- Reading a program ------------------------------------------------------------
 
 (defstruct program package defuns)
@@ -382,6 +476,9 @@ GEHEIMNIS-LISP. Returns a PROGRAM."
         (fail "no DEFUN named ~A in the program" (string-downcase (string entry))))))
 
 ;;; ---- Elaborating ------------------------------------------------------------------
+
+(defvar *machine* nil
+  "While elaborating a DEFMACHINE: its registers, as (var width initial).")
 
 (defun signal-name (s)
   "A netlist signal name for S: letters, digits and _."
@@ -437,7 +534,8 @@ are the inputs and its result the outputs."
     (let ((label (function-label name))
           (*circuit* (make-circuit))
           (*chain* '())
-          (*depth* 0))
+          (*depth* 0)
+          (*machine* (get name 'machine)))
       (multiple-value-bind (input-names arguments) (entry-inputs lambda-list)
         (let* ((inputs (loop for i below (length input-names) collect (node (list :input i))))
                (value (apply name (funcall arguments inputs)))
@@ -491,6 +589,8 @@ are the inputs and its result the outputs."
     (with-output-to-string (o)
       (format o "# netlist of ~A, elaborated by Geheimnis~%" entry)
       (format o "#@ entry ~A~%#@ functions~{ ~A~}~%" entry (program-functions program))
+      (loop for (var width initial) in *machine*
+            do (format o "#@ register ~A ~D ~D~%" (signal-name var) width initial))
       (format o "input~{ ~A~}~%" input-names)
       (flet ((operand (b) (cond ((wire-p b) (aref names (wire-id b))) (b "1") (t "0"))))
         (loop for w below n

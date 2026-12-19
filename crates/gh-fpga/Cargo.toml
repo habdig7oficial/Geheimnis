@@ -13,3 +13,7 @@ gh-life = { path = "../gh-life" }
 gh-netlist = { path = "../gh-netlist" }
 # No libudev: port enumeration is not needed, only opening a named port.
 serialport = { version = "4", default-features = false }
+
+[dev-dependencies]
+# The examples' `;; expect-io:` lines are checked from Lisp source.
+gh-lisp = { path = "../gh-lisp" }
